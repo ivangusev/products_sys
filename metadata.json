@@ -1,0 +1,6 @@
+{
+  "name": "WooCommerce Product Automation Hub",
+  "description": "Internal dashboard for content editors to enhance raw product images with AI, run NasBridge selection pipelines, curate final image sets, and publish to WooCommerce.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
