@@ -1,17 +1,25 @@
-import React, { useState } from 'react';
-import { X, Settings, Key, Cpu, Eye, EyeOff, CheckCircle2 } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Settings, Key, Cpu, Eye, EyeOff, CheckCircle2, Loader2 } from 'lucide-react';
 
+/** What the server is willing to tell the browser. The API key is never included. */
 export interface AppSettings {
-  openAiKey: string;
   openAiModel: string;
-  wooConfig?: any;
+  openAiKeySet: boolean;
+  /** Last 4 characters of the stored key. */
+  openAiKeyHint: string;
+}
+
+/** undefined openAiKey means "leave the stored key alone". */
+export interface SettingsUpdate {
+  openAiModel: string;
+  openAiKey?: string | null;
 }
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   settings: AppSettings;
-  onSave: (newSettings: AppSettings) => void;
+  onSave: (update: SettingsUpdate) => Promise<boolean>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -20,25 +28,66 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onSave,
 }) => {
-  const [openAiKey, setOpenAiKey] = useState(settings.openAiKey || '');
   const [openAiModel, setOpenAiModel] = useState(settings.openAiModel || 'gpt-5');
+  const [newApiKey, setNewApiKey] = useState('');
+  // Only true once the user chooses to replace an existing key - the stored value
+  // is never sent to the browser, so there is nothing to prefill.
+  const [isEditingKey, setIsEditingKey] = useState(!settings.openAiKeySet);
   const [showApiKey, setShowApiKey] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Re-sync whenever the modal is reopened, so it reflects what the server has.
+  useEffect(() => {
+    if (isOpen) {
+      setOpenAiModel(settings.openAiModel || 'gpt-5');
+      setNewApiKey('');
+      setIsEditingKey(!settings.openAiKeySet);
+      setShowApiKey(false);
+      setErrorMsg(null);
+    }
+  }, [isOpen, settings]);
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSave({
-      ...settings,
-      openAiKey,
-      openAiModel,
-    });
+    setIsSaving(true);
+    setErrorMsg(null);
+
+    // Omitting openAiKey entirely leaves the stored key untouched.
+    const update: SettingsUpdate = { openAiModel };
+    if (isEditingKey && newApiKey.trim()) {
+      update.openAiKey = newApiKey.trim();
+    }
+
+    const ok = await onSave(update);
+    setIsSaving(false);
+
+    if (!ok) {
+      setErrorMsg('Could not save settings. Check the server logs and try again.');
+      return;
+    }
+
     setSavedSuccess(true);
     setTimeout(() => {
       setSavedSuccess(false);
       onClose();
     }, 600);
+  };
+
+  const handleClearKey = async () => {
+    setIsSaving(true);
+    setErrorMsg(null);
+    const ok = await onSave({ openAiModel, openAiKey: null });
+    setIsSaving(false);
+    if (ok) {
+      setNewApiKey('');
+      setIsEditingKey(true);
+    } else {
+      setErrorMsg('Could not clear the key.');
+    }
   };
 
   return (
@@ -80,24 +129,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </span>
                 <span className="text-[10px] text-slate-400 font-mono">sk-proj-...</span>
               </label>
-              <div className="relative">
-                <input
-                  type={showApiKey ? 'text' : 'password'}
-                  value={openAiKey}
-                  onChange={(e) => setOpenAiKey(e.target.value)}
-                  placeholder="Enter sk-proj-... key"
-                  className="w-full pl-3 pr-9 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-900 font-mono focus:outline-none focus:border-indigo-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowApiKey(!showApiKey)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                >
-                  {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
+
+              {!isEditingKey ? (
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-500 font-mono flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>{'•'.repeat(16)}{settings.openAiKeyHint}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingKey(true)}
+                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors shrink-0"
+                  >
+                    Replace
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearKey}
+                    disabled={isSaving}
+                    className="px-3 py-2 text-xs font-medium text-red-600 bg-white border border-slate-200 rounded-xl hover:bg-red-50 disabled:opacity-50 transition-colors shrink-0"
+                  >
+                    Clear
+                  </button>
+                </div>
+              ) : (
+                <div className="relative">
+                  <input
+                    type={showApiKey ? 'text' : 'password'}
+                    value={newApiKey}
+                    onChange={(e) => setNewApiKey(e.target.value)}
+                    placeholder="Enter sk-proj-... key"
+                    autoComplete="off"
+                    className="w-full pl-3 pr-9 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-900 font-mono focus:outline-none focus:border-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKey(!showApiKey)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              )}
+
               <p className="text-[11px] text-slate-400 mt-1">
-                API Key is stored locally and used for AI image enhancement and background renders.
+                Stored in the database and used server-side. It is never sent back to
+                the browser, so it cannot be read here once saved.
               </p>
             </div>
 
@@ -121,6 +198,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           </div>
 
+          {errorMsg && (
+            <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl">
+              {errorMsg}
+            </div>
+          )}
+
           {savedSuccess && (
             <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -133,15 +216,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors"
+              disabled={isSaving}
+              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 disabled:opacity-50 transition-colors"
             >
               Cancel
             </button>
 
             <button
               type="submit"
-              className="px-5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors shadow-xs"
+              disabled={isSaving}
+              className="px-5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl transition-colors shadow-xs flex items-center gap-2"
             >
+              {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Save Settings
             </button>
           </div>

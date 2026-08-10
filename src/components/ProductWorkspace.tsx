@@ -36,47 +36,47 @@ import { Product, ProductImage, ImageSource, ImageTag, ProductColor } from '../t
 interface ProductWorkspaceProps {
   product: Product | null;
   onUpdateProduct: (updated: Product) => void;
-  onOpenImproveModal: (img: ProductImage) => void;
-  onRunAiEnhanceAll: (productId: string) => Promise<void>;
-  onRunNasBridgePipeline: (productId: string) => Promise<void>;
-  onAutoCreateFinalSet: (productId: string) => Promise<void>;
-  onDeliverToWooCommerce: (productId: string) => Promise<void>;
-  onDeleteProduct: (productId: string) => void;
+  /** Replaces a product with the copy the server returned. */
+  onApplyProduct: (product: Product) => void;
   onOpenUploadModal?: () => void;
 }
+
+// DEFERRED: everything the database does not store yet is disabled rather than
+// deleted, so the layout stays intact for when these are built out. Grep DEFERRED.
+const DEFERRED_TITLE = 'Not available yet - this data is not stored in the database';
 
 export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   product,
   onUpdateProduct,
-  onOpenImproveModal,
-  onRunAiEnhanceAll,
-  onRunNasBridgePipeline,
-  onAutoCreateFinalSet,
-  onDeliverToWooCommerce,
-  onDeleteProduct,
+  onApplyProduct,
   onOpenUploadModal,
 }) => {
   const [activeTab, setActiveTab] = useState<'images' | 'specs' | 'woocommerce'>('images');
   const [imageFilter, setImageFilter] = useState<'all' | 'final' | 'raw' | 'ai' | 'nasbridge'>('all');
-
-  // Loading states for pipeline buttons
-  const [isEnhancing, setIsEnhancing] = useState(false);
-  const [isNasBridgeRunning, setIsNasBridgeRunning] = useState(false);
-  const [isAutoFinalSetRunning, setIsAutoFinalSetRunning] = useState(false);
-  const [isDelivering, setIsDelivering] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
 
-  // New Image Upload Modal state
-  const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
-  const [newImageUrl, setNewImageUrl] = useState('');
-  const [newImageTag, setNewImageTag] = useState<ImageTag>('NAS');
-
-  // New Color swatch state
+  // DEFERRED: state for the colour/size editors on the (disabled) Specs tab.
   const [newColorName, setNewColorName] = useState('');
   const [newColorHex, setNewColorHex] = useState('#3b82f6');
-
-  // New Size state
   const [newSizeInput, setNewSizeInput] = useState('');
+
+  // DEFERRED: the pipeline routes return 501, so these never run. They are kept
+  // as inert stubs so the surrounding layout still renders and can be revived.
+  const isEnhancing = false;
+  const isNasBridgeRunning = false;
+  const isAutoFinalSetRunning = false;
+  const isDelivering = false;
+  const noop = () => {};
+  const handleEnhanceAll = noop;
+  const handleNasBridge = noop;
+  const handleAutoFinalSet = noop;
+  const handleDeliverToWoo = noop;
+  const handleAddColor = noop;
+  const handleRemoveColor = (_id: string) => {};
+  const handleAddSize = noop;
+  const handleRemoveSize = (_sz: string) => {};
+  const handleDimensionChange = (_key: string, _value: number) => {};
+  const onOpenImproveModal = (_img: ProductImage) => {};
 
   if (!product) {
     return (
@@ -92,29 +92,9 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     );
   }
 
-  // Helper for generating image file names according to system rules
-  const getImageFileName = (img: ProductImage, idx: number): string => {
-    const titleText = product.title.trim() || 'Product';
-    const mainTag = img.tags[0] || 'NAS';
-
-    if (img.source === 'raw_supplier') {
-      const rawList = product.images.filter((i) => i.source === 'raw_supplier');
-      const rawPos = rawList.findIndex((i) => i.id === img.id);
-      const num = rawPos >= 0 ? rawPos + 1 : idx + 1;
-      return `225 (${num}).png`;
-    }
-
-    if (mainTag === 'lifestyle') {
-      const slug = titleText.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-      return `${slug || 'product'}-lifestyle-setting.jpg`;
-    }
-
-    // AI enhanced images (excluding lifestyle)
-    const aiList = product.images.filter((i) => i.source !== 'raw_supplier' && !i.tags.includes('lifestyle'));
-    const aiPos = aiList.findIndex((i) => i.id === img.id);
-    const num = aiPos >= 0 ? aiPos + 1 : idx + 1;
-    return `${titleText} (${num}).jpg`;
-  };
+  // The real filename on disk. An LLM step will rename these later; until then
+  // the stored name is shown as-is rather than derived from title/tags.
+  const getImageFileName = (img: ProductImage): string => img.filename;
 
   // Filtered Images
   const filteredImages = product.images.filter((img) => {
@@ -127,98 +107,34 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
   const finalSetImages = product.images.filter((img) => img.inFinalSet && img.source !== 'raw_supplier');
 
-  // Handlers for Pipeline Actions
-  const handleEnhanceAll = async () => {
-    setIsEnhancing(true);
-    try {
-      await onRunAiEnhanceAll(product.id);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsEnhancing(false);
-    }
-  };
-
-  const handleNasBridge = async () => {
-    setIsNasBridgeRunning(true);
-    try {
-      await onRunNasBridgePipeline(product.id);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsNasBridgeRunning(false);
-    }
-  };
-
-  const handleAutoFinalSet = async () => {
-    setIsAutoFinalSetRunning(true);
-    try {
-      await onAutoCreateFinalSet(product.id);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsAutoFinalSetRunning(false);
-    }
-  };
-
-  const handleDeliverToWoo = async () => {
-    setIsDelivering(true);
-    try {
-      await onDeliverToWooCommerce(product.id);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsDelivering(false);
-    }
-  };
-
   // Toggle Final Set inclusion for a specific image (raw supplier images excluded)
-  const handleToggleFinalSet = async (imageId: string) => {
+  const handleToggleFinalSet = async (imageId: number) => {
     const targetImg = product.images.find((i) => i.id === imageId);
-    if (targetImg?.source === 'raw_supplier') return;
+    if (!targetImg || targetImg.source === 'raw_supplier') return;
 
-    const updatedImages = product.images.map((img) =>
-      img.id === imageId ? { ...img, inFinalSet: !img.inFinalSet } : img
-    );
-    const updatedProduct = { ...product, images: updatedImages, updatedAt: new Date().toISOString() };
-    onUpdateProduct(updatedProduct);
-
-    await fetch(`/api/products/${product.id}/images/${imageId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ inFinalSet: !targetImg?.inFinalSet }),
-    });
+    try {
+      const res = await fetch(`/api/products/${product.id}/images/${imageId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ inFinalSet: !targetImg.inFinalSet }),
+      });
+      const data = await res.json();
+      if (data.success && data.product) onApplyProduct(data.product);
+    } catch (e) {
+      console.error('Failed to toggle final set', e);
+    }
   };
 
-  // Delete image
-  const handleDeleteImage = async (imageId: string) => {
-    const updatedImages = product.images.filter((img) => img.id !== imageId);
-    onUpdateProduct({ ...product, images: updatedImages, updatedAt: new Date().toISOString() });
-
-    await fetch(`/api/products/${product.id}/images/${imageId}`, {
-      method: 'DELETE',
-    });
-  };
-
-  // Add manually uploaded / link image via Modal
-  const handleModalUpload = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newImageUrl.trim()) return;
-
-    const res = await fetch(`/api/products/${product.id}/images`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        url: newImageUrl.trim(),
-        source: 'raw_supplier',
-        tags: [newImageTag],
-      }),
-    });
-    const data = await res.json();
-    if (data.success && data.product) {
-      onUpdateProduct(data.product);
-      setNewImageUrl('');
-      setIsUploadModalOpen(false);
+  // Delete image - removes the row and the file on disk.
+  const handleDeleteImage = async (imageId: number) => {
+    try {
+      const res = await fetch(`/api/products/${product.id}/images/${imageId}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (data.success && data.product) onApplyProduct(data.product);
+    } catch (e) {
+      console.error('Failed to delete image', e);
     }
   };
 
@@ -233,25 +149,21 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     document.body.removeChild(a);
   };
 
-  // Download ZIP (Final set or All images)
+  // Download ZIP of the uploaded files.
   const downloadZipPack = async (onlyFinalSet: boolean) => {
     setIsZipping(true);
     try {
       const zip = new JSZip();
       const imagesToDownload = onlyFinalSet ? finalSetImages : product.images;
-      const folderName = `${product.sku.replace(/[^a-zA-Z0-9_-]/g, '_')}_${onlyFinalSet ? 'FINAL_SET' : 'ALL_IMAGES'}`;
+      const folderName = `product_${product.id}_${onlyFinalSet ? 'FINAL_SET' : 'ALL_IMAGES'}`;
       const folder = zip.folder(folderName);
 
-      for (let i = 0; i < imagesToDownload.length; i++) {
-        const img = imagesToDownload[i];
+      for (const img of imagesToDownload) {
         try {
-          const resp = await fetch(img.url, { mode: 'cors' });
-          const blob = await resp.blob();
-          const ext = blob.type.split('/')[1] || 'jpg';
-          const name = `${product.sku}_${img.source}_${img.tags.join('-') || 'photo'}_${i + 1}.${ext}`;
-          folder?.file(name, blob);
+          const resp = await fetch(img.url);
+          folder?.file(img.filename, await resp.blob());
         } catch (e) {
-          console.warn('Cors fallback download for zip', e);
+          console.warn('Skipped an image while building the zip', e);
         }
       }
 
@@ -269,46 +181,10 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     }
   };
 
-  // Colors & Specs Editing
-  const handleAddColor = () => {
-    if (!newColorName.trim()) return;
-    const newColor: ProductColor = {
-      id: `c-${Date.now().toString().slice(-4)}`,
-      name: newColorName.trim(),
-      hex: newColorHex,
-    };
-    const updated = { ...product, colors: [...product.colors, newColor] };
-    onUpdateProduct(updated);
-    setNewColorName('');
-  };
-
-  const handleRemoveColor = (id: string) => {
-    const updated = { ...product, colors: product.colors.filter((c) => c.id !== id) };
-    onUpdateProduct(updated);
-  };
-
-  const handleAddSize = () => {
-    if (!newSizeInput.trim() || product.sizes.includes(newSizeInput.trim())) return;
-    const updated = { ...product, sizes: [...product.sizes, newSizeInput.trim()] };
-    onUpdateProduct(updated);
-    setNewSizeInput('');
-  };
-
-  const handleRemoveSize = (sz: string) => {
-    const updated = { ...product, sizes: product.sizes.filter((s) => s !== sz) };
-    onUpdateProduct(updated);
-  };
-
+  // DEFERRED: title is the only editable product field with a column behind it,
+  // and even that is written by the LLM step rather than here, so this stays local.
   const handleMetadataChange = (field: keyof Product, value: any) => {
     onUpdateProduct({ ...product, [field]: value, updatedAt: new Date().toISOString() });
-  };
-
-  const handleDimensionChange = (key: keyof Product['dimensions'], value: number) => {
-    onUpdateProduct({
-      ...product,
-      dimensions: { ...product.dimensions, [key]: value },
-      updatedAt: new Date().toISOString(),
-    });
   };
 
   // Helper Badge Color for Source
@@ -721,7 +597,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
               {filteredImages.map((img, idx) => {
                 const isInFinal = img.inFinalSet;
                 const isRaw = img.source === 'raw_supplier';
-                const fileName = getImageFileName(img, idx);
+                const fileName = getImageFileName(img);
 
                 return (
                   <div
@@ -776,11 +652,11 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                         </p>
                       </div>
 
-                      {/* Single System-Assigned Categorization Tag */}
-                      <div className="flex items-center justify-between text-xs pt-0.5">
+                      {/* DEFERRED: image tags are not stored yet, so this reads as unset. */}
+                      <div className="flex items-center justify-between text-xs pt-0.5 opacity-50" title={DEFERRED_TITLE}>
                         <span className="text-[11px] font-semibold text-slate-500">Categorization Tag:</span>
-                        <span className="px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-800 border border-slate-200">
-                          {img.tags[0] || 'NAS'}
+                        <span className="px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-500 border border-slate-200">
+                          {img.tags?.[0] || 'Not set'}
                         </span>
                       </div>
 
@@ -906,12 +782,12 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-3">
               <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-2">
                 <Palette className="w-4 h-4 text-teal-600" />
-                Color Variations & Swatches ({product.colors.length})
+                Color Variations & Swatches ({(product.colors ?? []).length})
               </label>
 
               {/* Swatch List */}
               <div className="flex flex-wrap gap-2">
-                {product.colors.map((c) => (
+                {(product.colors ?? []).map((c) => (
                   <div
                     key={c.id}
                     className="flex items-center gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-xl shadow-2xs text-xs"
@@ -959,11 +835,11 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-3">
               <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-2">
                 <Ruler className="w-4 h-4 text-teal-600" />
-                Available Sizes ({product.sizes.length})
+                Available Sizes ({(product.sizes ?? []).length})
               </label>
 
               <div className="flex flex-wrap gap-2">
-                {product.sizes.map((sz) => (
+                {(product.sizes ?? []).map((sz) => (
                   <span
                     key={sz}
                     className="inline-flex items-center gap-1.5 px-3 py-1 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800"
@@ -1007,7 +883,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                   <label className="block text-[11px] text-slate-500 mb-1">Length (cm)</label>
                   <input
                     type="number"
-                    value={product.dimensions.lengthCm}
+                    value={product.dimensions?.lengthCm ?? 0}
                     onChange={(e) => handleDimensionChange('lengthCm', parseFloat(e.target.value))}
                     className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-900"
                   />
@@ -1017,7 +893,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                   <label className="block text-[11px] text-slate-500 mb-1">Width (cm)</label>
                   <input
                     type="number"
-                    value={product.dimensions.widthCm}
+                    value={product.dimensions?.widthCm ?? 0}
                     onChange={(e) => handleDimensionChange('widthCm', parseFloat(e.target.value))}
                     className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-900"
                   />
@@ -1027,7 +903,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                   <label className="block text-[11px] text-slate-500 mb-1">Height (cm)</label>
                   <input
                     type="number"
-                    value={product.dimensions.heightCm}
+                    value={product.dimensions?.heightCm ?? 0}
                     onChange={(e) => handleDimensionChange('heightCm', parseFloat(e.target.value))}
                     className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-900"
                   />
@@ -1038,7 +914,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                   <input
                     type="number"
                     step="0.01"
-                    value={product.dimensions.weightKg}
+                    value={product.dimensions?.weightKg ?? 0}
                     onChange={(e) => handleDimensionChange('weightKg', parseFloat(e.target.value))}
                     className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-900"
                   />
@@ -1115,17 +991,17 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
               </div>
 
               {/* Sync Status Banner if Synced */}
-              {product.wooSync.status === 'synced' && (
+              {product.wooSync?.status === 'synced' && (
                 <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400" />
                     <span>
-                      Successfully Synced to WooCommerce! Product ID: <strong>#{product.wooSync.wooProductId}</strong>
+                      Successfully Synced to WooCommerce! Product ID: <strong>#{product.wooSync?.wooProductId}</strong>
                     </span>
                   </div>
-                  {product.wooSync.wooUrl && (
+                  {product.wooSync?.wooUrl && (
                     <a
-                      href={product.wooSync.wooUrl}
+                      href={product.wooSync?.wooUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-emerald-300 hover:underline flex items-center gap-1 font-medium"
@@ -1185,26 +1061,26 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                 <pre>{JSON.stringify({
                   name: product.title,
                   type: "simple",
-                  regular_price: String(product.price),
+                  regular_price: String(product.price ?? 0),
                   sku: product.sku,
                   description: product.description,
                   short_description: product.shortDescription,
                   categories: [{ name: product.category }],
                   images: finalSetImages.map((img, idx) => ({
                     src: img.url,
-                    alt: `${product.title} - ${img.tags.join(', ')}`,
+                    alt: `${product.title} - ${(img.tags ?? []).join(', ')}`,
                     name: `${product.title} image ${idx + 1}`,
                   })),
                   attributes: [
-                    { name: "Color", options: product.colors.map(c => c.name) },
+                    { name: "Color", options: (product.colors ?? []).map(c => c.name) },
                     { name: "Size", options: product.sizes }
                   ],
                   dimensions: {
-                    length: String(product.dimensions.lengthCm),
-                    width: String(product.dimensions.widthCm),
-                    height: String(product.dimensions.heightCm),
+                    length: String(product.dimensions?.lengthCm ?? 0),
+                    width: String(product.dimensions?.widthCm ?? 0),
+                    height: String(product.dimensions?.heightCm ?? 0),
                   },
-                  weight: String(product.dimensions.weightKg),
+                  weight: String(product.dimensions?.weightKg ?? 0),
                   meta_data: [
                     { key: "_nasbridge_processed", value: product.nasbridgeData ? "yes" : "no" },
                     { key: "_supplier_original_title", value: product.originalSupplierTitle },
@@ -1218,75 +1094,9 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
       </div>
 
-      {/* Upload Images Modal */}
-      {isUploadModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-            <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-900 text-white">
-              <div className="flex items-center gap-2">
-                <Upload className="w-4 h-4 text-teal-400" />
-                <h3 className="text-sm font-semibold text-white">Upload Supplier Raw Images</h3>
-              </div>
-              <button
-                onClick={() => setIsUploadModalOpen(false)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/10"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleModalUpload} className="p-5 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Supplier Raw Image URL
-                </label>
-                <input
-                  type="url"
-                  placeholder="https://images.unsplash.com/photo-..."
-                  value={newImageUrl}
-                  onChange={(e) => setNewImageUrl(e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-indigo-500"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Categorization Tag
-                </label>
-                <select
-                  value={newImageTag}
-                  onChange={(e) => setNewImageTag(e.target.value as ImageTag)}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:border-indigo-500"
-                >
-                  <option value="main product">main product</option>
-                  <option value="NAS">NAS</option>
-                  <option value="lifestyle">lifestyle</option>
-                  <option value="color grid">color grid</option>
-                  <option value="size grid">size grid</option>
-                  <option value="banner">banner</option>
-                </select>
-              </div>
-
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsUploadModalOpen(false)}
-                  className="px-4 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-xl hover:bg-slate-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-xl"
-                >
-                  Upload Image
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* Removed: a URL-based "add image" modal that no visible control could open
+          and that posted to a route which no longer accepts images by URL.
+          Real uploads go through MultiFileUploadModal via onOpenUploadModal. */}
     </main>
   );
 };

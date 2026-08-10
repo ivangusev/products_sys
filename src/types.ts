@@ -2,15 +2,27 @@ export type ImageSource = 'raw_supplier' | 'gpt_enhanced' | 'nanobanana' | 'nasb
 
 export type ImageTag = 'main product' | 'lifestyle' | 'color grid' | 'size grid' | 'banner' | 'video' | 'NAS' | 'studio';
 
+// DEFERRED fields below are declared but not backed by any database column yet.
+// They stay in the types (rather than being deleted) so the existing layout can
+// still be read and restored once each one is actually built out. Anything marked
+// optional is currently always absent at runtime.
+
 export interface ProductImage {
-  id: string;
+  id: number;
+  productId: number;
+  /** Bare filename on disk. Folder is always uploads/<productId>/. */
+  filename: string;
+  /** Derived server-side from productId + filename. */
   url: string;
   source: ImageSource;
-  tags: ImageTag[];
   inFinalSet: boolean;
   createdAt: string;
+  updatedAt: string;
+
+  // DEFERRED: no column yet
+  tags?: ImageTag[];
   promptUsed?: string;
-  qualityScore?: number; // 0-100
+  qualityScore?: number;
   notes?: string;
   width?: number;
   height?: number;
@@ -34,7 +46,7 @@ export type ProductStatus = 'draft' | 'enhancing' | 'nasbridge_processed' | 'fin
 export interface NasBridgeData {
   processedAt: string;
   aiRecommendedTitle: string;
-  best5ImageIds: string[];
+  best5ImageIds: number[];
   enhancementNotes: string;
   suggestedTags: string[];
   originalScore?: number;
@@ -49,25 +61,28 @@ export interface WooSyncStatus {
 }
 
 export interface Product {
-  id: string;
-  sku: string;
+  id: number;
+  /** Empty string until the LLM step fills it in. */
   title: string;
-  originalSupplierTitle: string;
-  price: number;
-  regularPrice?: number;
-  salePrice?: number;
-  colors: ProductColor[];
-  sizes: string[];
-  dimensions: ProductDimensions;
-  category: string;
-  description: string;
-  shortDescription: string;
-  status: ProductStatus;
   images: ProductImage[];
-  nasbridgeData?: NasBridgeData;
-  wooSync: WooSyncStatus;
   createdAt: string;
   updatedAt: string;
+
+  // DEFERRED: no column yet
+  sku?: string;
+  originalSupplierTitle?: string;
+  price?: number;
+  regularPrice?: number;
+  salePrice?: number;
+  colors?: ProductColor[];
+  sizes?: string[];
+  dimensions?: ProductDimensions;
+  category?: string;
+  description?: string;
+  shortDescription?: string;
+  status?: ProductStatus;
+  nasbridgeData?: NasBridgeData;
+  wooSync?: WooSyncStatus;
 }
 
 export interface WooCommerceConfig {

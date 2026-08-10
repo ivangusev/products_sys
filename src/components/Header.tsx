@@ -25,9 +25,8 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenNewProductModal,
 }) => {
   const totalProducts = products.length;
-  const finalSetReadyCount = products.filter(p => p.status === 'final_set_ready' || p.status === 'nasbridge_processed').length;
-  const deliveredCount = products.filter(p => p.status === 'delivered').length;
   const totalImages = products.reduce((acc, p) => acc + p.images.length, 0);
+  // DEFERRED: "Ready Sets" and "Synced" counted product.status, which is not stored yet.
 
   return (
     <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
@@ -66,21 +65,22 @@ export const Header: React.FC<HeaderProps> = ({
 
             <div className="h-4 w-px bg-slate-200" />
 
-            <div className="flex items-center gap-2">
+            {/* DEFERRED: product.status is not stored yet, so these two read as unavailable. */}
+            <div className="flex items-center gap-2 opacity-40" title="Not available yet - product status is not stored">
               <Sparkles className="w-4 h-4 text-amber-500" />
               <div>
                 <span className="text-xs text-slate-500 font-medium">Ready Sets: </span>
-                <span className="text-xs font-bold text-slate-900">{finalSetReadyCount}</span>
+                <span className="text-xs font-bold text-slate-900">&mdash;</span>
               </div>
             </div>
 
             <div className="h-4 w-px bg-slate-200" />
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 opacity-40" title="Not available yet - product status is not stored">
               <CheckCircle2 className="w-4 h-4 text-emerald-500" />
               <div>
                 <span className="text-xs text-slate-500 font-medium">Synced: </span>
-                <span className="text-xs font-bold text-slate-900">{deliveredCount}</span>
+                <span className="text-xs font-bold text-slate-900">&mdash;</span>
               </div>
             </div>
 

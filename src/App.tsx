@@ -1,42 +1,26 @@
 import React, { useState, useEffect } from 'react';
 import { ProductSidebar } from './components/ProductSidebar';
 import { ProductWorkspace } from './components/ProductWorkspace';
-import { ImageImproveModal } from './components/ImageImproveModal';
 import { MultiFileUploadModal } from './components/MultiFileUploadModal';
-import { SettingsModal, AppSettings } from './components/SettingsModal';
-import { Product, ProductImage, ImageSource, ImageTag } from './types';
+import { SettingsModal, AppSettings, SettingsUpdate } from './components/SettingsModal';
+import { Product } from './types';
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
-  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [selectedProductId, setSelectedProductId] = useState<number | null>(null);
 
-  // App & Model Settings State
-  const [appSettings, setAppSettings] = useState<AppSettings>(() => {
-    const saved = localStorage.getItem('app_settings');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        // Fallback default
-      }
-    }
-    return {
-      openAiKey: '',
-      openAiModel: 'gpt-5',
-      wooConfig: {
-        storeUrl: 'https://my-woocommerce-store.com',
-        consumerKey: 'ck_sample_123',
-        consumerSecret: 'cs_sample_456',
-        autoPublish: true,
-        targetCategory: 'Home & Furniture',
-      },
-    };
+  // Settings now live in the database, not localStorage. The API key is never
+  // part of this object - the server only reports that one is set.
+  const [appSettings, setAppSettings] = useState<AppSettings>({
+    openAiModel: 'gpt-5',
+    openAiKeySet: false,
+    openAiKeyHint: '',
   });
 
   // Modal Visibility States
+  // DEFERRED: ImageImproveModal is unmounted - /images/:id/improve returns 501.
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
-  const [improveTargetImg, setImproveTargetImg] = useState<ProductImage | null>(null);
-  
+
   // Multi-File Upload Modal State
   const [uploadModalState, setUploadModalState] = useState<{
     isOpen: boolean;
@@ -47,10 +31,23 @@ export default function App() {
   });
 
   // Initial Data Fetching
+  // DEFERRED: WooCommerce config is no longer fetched - it is not stored yet.
   useEffect(() => {
     fetchProducts();
-    fetchWooConfig();
+    fetchSettings();
   }, []);
+
+  const fetchSettings = async () => {
+    try {
+      const res = await fetch('/api/settings');
+      const data = await res.json();
+      if (data.success && data.settings) {
+        setAppSettings(data.settings);
+      }
+    } catch (err) {
+      console.error('Failed to fetch settings', err);
+    }
+  };
 
   const fetchProducts = async () => {
     try {
@@ -67,114 +64,38 @@ export default function App() {
     }
   };
 
-  const fetchWooConfig = async () => {
-    try {
-      const res = await fetch('/api/woocommerce/config');
-      const data = await res.json();
-      if (data.success && data.config) {
-        setAppSettings((prev) => ({
-          ...prev,
-          wooConfig: data.config,
-        }));
-      }
-    } catch (err) {
-      console.error('Failed to fetch woo config', err);
-    }
-  };
-
   const selectedProduct = products.find((p) => p.id === selectedProductId) || null;
 
-  // Save Settings handler
-  const handleSaveSettings = async (newSettings: AppSettings) => {
-    setAppSettings(newSettings);
-    localStorage.setItem('app_settings', JSON.stringify(newSettings));
-
-    // Also persist WooCommerce config to server endpoint if changed
+  // Save Settings. Returns whether the write succeeded so the modal can report it.
+  // The response carries the new public settings (never the API key itself).
+  const handleSaveSettings = async (update: SettingsUpdate): Promise<boolean> => {
     try {
-      await fetch('/api/woocommerce/config', {
-        method: 'POST',
+      const res = await fetch('/api/settings', {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newSettings.wooConfig),
+        body: JSON.stringify(update),
       });
+      const data = await res.json();
+      if (data.success && data.settings) {
+        setAppSettings(data.settings);
+        return true;
+      }
+      return false;
     } catch (err) {
-      console.error('Failed to sync woo config to server', err);
+      console.error('Failed to save settings', err);
+      return false;
     }
   };
 
-  // Product CRUD & Pipeline Handlers
+  // Applies a product returned by the server (the API always sends the full product back).
+  const applyProduct = (product: Product) => {
+    setProducts((prev) => prev.map((p) => (p.id === product.id ? product : p)));
+  };
+
+  // Local-only product edits. Nothing beyond the title is stored yet, so this
+  // updates React state without persisting - see DEFERRED note in server.ts.
   const handleUpdateProduct = (updated: Product) => {
-    setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    fetch(`/api/products/${updated.id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updated),
-    }).catch(console.error);
-  };
-
-  const handleDeleteProduct = async (productId: string) => {
-    setProducts((prev) => prev.filter((p) => p.id !== productId));
-    if (selectedProductId === productId) {
-      const remaining = products.filter((p) => p.id !== productId);
-      setSelectedProductId(remaining.length > 0 ? remaining[0].id : null);
-    }
-    await fetch(`/api/products/${productId}`, { method: 'DELETE' });
-  };
-
-  const handleImproveImage = async (
-    imageId: string,
-    prompt: string
-  ) => {
-    if (!selectedProductId) return;
-
-    const res = await fetch(`/api/products/${selectedProductId}/images/${imageId}/improve`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, targetSource: 'gpt_enhanced', newTag: 'lifestyle' }),
-    });
-    const data = await res.json();
-    if (data.success && data.product) {
-      setProducts((prev) => prev.map((p) => (p.id === data.product.id ? data.product : p)));
-    }
-  };
-
-  const handleRunAiEnhanceAll = async (productId: string) => {
-    const res = await fetch(`/api/products/${productId}/ai-enhance-all`, {
-      method: 'POST',
-    });
-    const data = await res.json();
-    if (data.success && data.product) {
-      setProducts((prev) => prev.map((p) => (p.id === data.product.id ? data.product : p)));
-    }
-  };
-
-  const handleRunNasBridgePipeline = async (productId: string) => {
-    const res = await fetch(`/api/products/${productId}/nasbridge-pipeline`, {
-      method: 'POST',
-    });
-    const data = await res.json();
-    if (data.success && data.product) {
-      setProducts((prev) => prev.map((p) => (p.id === data.product.id ? data.product : p)));
-    }
-  };
-
-  const handleAutoCreateFinalSet = async (productId: string) => {
-    const res = await fetch(`/api/products/${productId}/auto-final-set`, {
-      method: 'POST',
-    });
-    const data = await res.json();
-    if (data.success && data.product) {
-      setProducts((prev) => prev.map((p) => (p.id === data.product.id ? data.product : p)));
-    }
-  };
-
-  const handleDeliverToWooCommerce = async (productId: string) => {
-    const res = await fetch(`/api/woocommerce/deliver/${productId}`, {
-      method: 'POST',
-    });
-    const data = await res.json();
-    if (data.success && data.product) {
-      setProducts((prev) => prev.map((p) => (p.id === data.product.id ? data.product : p)));
-    }
+    applyProduct(updated);
   };
 
   // Upload Complete Callback from MultiFileUploadModal
@@ -205,15 +126,12 @@ export default function App() {
         />
 
         {/* Central Workspace Detail View */}
+        {/* DEFERRED: the AI pipeline / WooCommerce / delete callbacks are gone -
+            those routes return 501 and their buttons render disabled. */}
         <ProductWorkspace
           product={selectedProduct}
           onUpdateProduct={handleUpdateProduct}
-          onOpenImproveModal={(img) => setImproveTargetImg(img)}
-          onRunAiEnhanceAll={handleRunAiEnhanceAll}
-          onRunNasBridgePipeline={handleRunNasBridgePipeline}
-          onAutoCreateFinalSet={handleAutoCreateFinalSet}
-          onDeliverToWooCommerce={handleDeliverToWooCommerce}
-          onDeleteProduct={handleDeleteProduct}
+          onApplyProduct={applyProduct}
           onOpenUploadModal={() =>
             setUploadModalState({ isOpen: true, mode: 'add_to_product' })
           }
@@ -222,14 +140,6 @@ export default function App() {
       </div>
 
       {/* Modals */}
-      <ImageImproveModal
-        image={improveTargetImg}
-        productTitle={selectedProduct?.title || 'Product'}
-        isOpen={!!improveTargetImg}
-        onClose={() => setImproveTargetImg(null)}
-        onImprove={handleImproveImage}
-      />
-
       <MultiFileUploadModal
         isOpen={uploadModalState.isOpen}
         onClose={() => setUploadModalState((prev) => ({ ...prev, isOpen: false }))}

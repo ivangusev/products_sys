@@ -24,7 +24,7 @@ interface UploadItem {
 // get real byte-level progress events (fetch doesn't expose upload progress
 // reliably across browsers).
 const uploadFileWithProgress = (
-  productId: string,
+  productId: number,
   file: File,
   onProgress: (pct: number) => void
 ): Promise<{ success: boolean; product?: Product; error?: string }> => {
@@ -141,20 +141,13 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
     setErrorMsg(null);
 
     try {
-      // For a brand new product we don't have an id (and therefore no
-      // uploads/<id> folder) until the product record itself exists, so
-      // create an empty draft product first and upload the files into it.
+      // A product is created by uploading images. It has no id - and therefore no
+      // uploads/<id> folder - until the row exists, so insert the bare product
+      // first and upload into it. At this stage a product is nothing but an id,
+      // so the request carries no body.
       let productId = targetProduct?.id;
       if (mode === 'create_product') {
-        const res = await fetch('/api/products', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: '', // Pending AI title
-            originalSupplierTitle: items[0]?.file.name || 'Supplier Raw Import',
-            noDefaultImage: true,
-          }),
-        });
+        const res = await fetch('/api/products', { method: 'POST' });
         const data = await res.json();
         if (!data.success || !data.product) {
           setErrorMsg(data.error || 'Failed to create product.');
@@ -211,7 +204,7 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
   const isCreate = mode === 'create_product';
   const modalTitle = isCreate
     ? 'Import New Product via Supplier Images'
-    : `Upload Images for ${targetProduct?.title.trim() || 'Pending AI Product Name'}`;
+    : `Upload Images for ${targetProduct?.title?.trim() || `Product #${targetProduct?.id}`}`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">

@@ -1,22 +1,20 @@
 import React, { useState } from 'react';
-import { 
-  Search, 
-  CheckCircle2, 
-  Clock, 
+import {
+  Search,
+  Clock,
   ArrowRight,
   Plus,
   Image as ImageIcon,
   Settings,
   Sparkles,
-  Box,
-  Layers
+  Box
 } from 'lucide-react';
-import { Product, ProductStatus } from '../types';
+import { Product } from '../types';
 
 interface ProductSidebarProps {
   products: Product[];
-  selectedProductId: string | null;
-  onSelectProduct: (id: string) => void;
+  selectedProductId: number | null;
+  onSelectProduct: (id: number) => void;
   onOpenNewProductModal: () => void;
   onOpenSettingsModal: () => void;
 }
@@ -30,45 +28,25 @@ export const ProductSidebar: React.FC<ProductSidebarProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
 
+  // Titles stay empty until the LLM step fills them in, so searching also matches
+  // the product id - that is how rows are told apart in the meantime.
   const filteredProducts = products.filter(p => {
-    const titleToSearch = (p.title && p.title.trim()) ? p.title : 'Pending AI Product Name';
-    return titleToSearch.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.sku.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.originalSupplierTitle.toLowerCase().includes(searchTerm.toLowerCase());
+    const term = searchTerm.toLowerCase().trim();
+    if (!term) return true;
+    return (
+      (p.title || '').toLowerCase().includes(term) ||
+      `product #${p.id}`.includes(term) ||
+      String(p.id).includes(term)
+    );
   });
 
-  const getStatusBadge = (status: ProductStatus, imageCount: number, finalCount: number) => {
-    // 1. Draft status
-    if (status === 'draft') {
-      return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
-          <Clock className="w-2.5 h-2.5 text-slate-500" />
-          <span>Draft</span>
-        </span>
-      );
-    }
-
-    // 2. In Processing status (enhancing or nasbridge_processed)
-    if (status === 'enhancing' || status === 'nasbridge_processed') {
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200/80 shadow-2xs whitespace-nowrap shrink-0">
-          <span className="relative flex h-2 w-2">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-2 w-2 bg-indigo-600"></span>
-          </span>
-          <span>In Processing</span>
-        </span>
-      );
-    }
-
-    // 3. Ready status (final_set_ready or delivered)
-    return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-2xs">
-        <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
-        <span>Ready</span>
-      </span>
-    );
-  };
+  const formatDate = (iso: string) =>
+    new Date(iso).toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
 
   return (
     <aside className="w-full md:w-80 lg:w-80 bg-white border-r border-slate-200 flex flex-col h-full shrink-0">
@@ -170,12 +148,18 @@ export const ProductSidebar: React.FC<ProductSidebarProps> = ({
                 </div>
 
                 {/* Product Meta */}
+                {/* DEFERRED: sku, status badge, price and category are not stored yet. */}
                 <div className="flex-1 min-w-0 space-y-1">
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-[10px] font-mono font-medium text-slate-400 truncate">
-                      {p.sku}
+                      Product #{p.id}
                     </span>
-                    {getStatusBadge(p.status, p.images.length, finalSetCount)}
+                    {isPendingTitle && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
+                        <Clock className="w-2.5 h-2.5 text-amber-600" />
+                        <span>Pending AI</span>
+                      </span>
+                    )}
                   </div>
 
                   <h3 className={`text-xs leading-snug line-clamp-1 ${
@@ -189,11 +173,11 @@ export const ProductSidebar: React.FC<ProductSidebarProps> = ({
                   </h3>
 
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
-                    <span className="font-semibold text-slate-700">
-                      ${p.price.toFixed(2)}
+                    <span className="text-[10px] text-slate-400">
+                      {formatDate(p.createdAt)}
                     </span>
-                    <span className="text-[10px] text-slate-400 truncate max-w-[100px]">
-                      {p.category}
+                    <span className="text-[10px] text-slate-400">
+                      {p.images.length} {p.images.length === 1 ? 'image' : 'images'}
                     </span>
                   </div>
                 </div>
