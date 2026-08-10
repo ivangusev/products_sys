@@ -1,4 +1,5 @@
 import { pool } from "./pool.js";
+import { getLatestJobsByProduct, getLatestJobForProduct } from "./jobs.js";
 import { Product, ProductImage, ImageSource } from "../src/types.js";
 
 // All SQL for products + product_images lives here. Routes never write SQL.
@@ -66,9 +67,13 @@ export async function listProducts(): Promise<Product[]> {
     }
   }
 
-  return (productRows as ProductRow[]).map((row) =>
-    mapProduct(row, imagesByProduct.get(row.id) || [])
-  );
+  // Same trick for the latest job, so the UI has job state on first load.
+  const jobsByProduct = await getLatestJobsByProduct();
+
+  return (productRows as ProductRow[]).map((row) => ({
+    ...mapProduct(row, imagesByProduct.get(row.id) || []),
+    job: jobsByProduct.get(row.id) || null,
+  }));
 }
 
 export async function getProduct(id: number): Promise<Product | null> {
@@ -86,9 +91,17 @@ export async function getProduct(id: number): Promise<Product | null> {
     [id]
   );
 
-  return mapProduct(
-    productRows[0] as ProductRow,
-    (imageRows as ImageRow[]).map(mapImage)
+  return {
+    ...mapProduct(productRows[0] as ProductRow, (imageRows as ImageRow[]).map(mapImage)),
+    job: await getLatestJobForProduct(id),
+  };
+}
+
+/** Written by the identification job once the model returns a name. */
+export async function setProductTitle(id: number, title: string): Promise<void> {
+  await pool.query(
+    "UPDATE products SET title = ?, updated_at = CURRENT_TIMESTAMP(3) WHERE id = ?",
+    [title, id]
   );
 }
 

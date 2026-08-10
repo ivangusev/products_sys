@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ProductSidebar } from './components/ProductSidebar';
 import { ProductWorkspace } from './components/ProductWorkspace';
 import { MultiFileUploadModal } from './components/MultiFileUploadModal';
 import { SettingsModal, AppSettings, SettingsUpdate } from './components/SettingsModal';
-import { Product } from './types';
+import { Product, Job, JobEvent } from './types';
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -12,7 +12,9 @@ export default function App() {
   // Settings now live in the database, not localStorage. The API key is never
   // part of this object - the server only reports that one is set.
   const [appSettings, setAppSettings] = useState<AppSettings>({
-    openAiModel: 'gpt-5',
+    openAiModel: '',
+    openAiModelEffective: '',
+    imageDeliveryMode: '',
     openAiKeySet: false,
     openAiKeyHint: '',
   });
@@ -35,6 +37,56 @@ export default function App() {
   useEffect(() => {
     fetchProducts();
     fetchSettings();
+  }, []);
+
+  // Live job status over SSE. One-directional, and EventSource reconnects by
+  // itself - we only need to resync state after a gap.
+  const hadStreamError = useRef(false);
+
+  useEffect(() => {
+    const source = new EventSource('/api/jobs/stream');
+
+    const applyJob = (job: Job, title?: string) => {
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === job.productId
+            ? { ...p, job, title: title !== undefined ? title : p.title }
+            : p
+        )
+      );
+    };
+
+    source.addEventListener('snapshot', (e) => {
+      try {
+        const { jobs } = JSON.parse((e as MessageEvent).data) as { jobs: Job[] };
+        jobs.forEach((job) => applyJob(job));
+      } catch (err) {
+        console.error('Bad job snapshot', err);
+      }
+    });
+
+    source.addEventListener('job', (e) => {
+      try {
+        const event = JSON.parse((e as MessageEvent).data) as JobEvent;
+        applyJob(event.job, event.productTitle);
+      } catch (err) {
+        console.error('Bad job event', err);
+      }
+    });
+
+    source.addEventListener('open', () => {
+      // Events emitted while we were disconnected are gone, so re-read the truth.
+      if (hadStreamError.current) {
+        hadStreamError.current = false;
+        fetchProducts();
+      }
+    });
+
+    source.addEventListener('error', () => {
+      hadStreamError.current = true;
+    });
+
+    return () => source.close();
   }, []);
 
   const fetchSettings = async () => {
@@ -98,6 +150,36 @@ export default function App() {
     applyProduct(updated);
   };
 
+  // Job actions. The resulting status arrives over SSE, so these only need to
+  // surface a failure to start/stop.
+  const handleRunJob = async (productId: number): Promise<string | null> => {
+    try {
+      const res = await fetch(`/api/products/${productId}/jobs`, { method: 'POST' });
+      const data = await res.json();
+      if (data.success && data.job) {
+        setProducts((prev) =>
+          prev.map((p) => (p.id === productId ? { ...p, job: data.job } : p))
+        );
+        return null;
+      }
+      return data.error || 'Could not start the job.';
+    } catch (err: any) {
+      console.error('Failed to start job', err);
+      return 'Could not reach the server.';
+    }
+  };
+
+  const handleStopJob = async (jobId: number): Promise<string | null> => {
+    try {
+      const res = await fetch(`/api/jobs/${jobId}/stop`, { method: 'POST' });
+      const data = await res.json();
+      return data.success ? null : data.error || 'Could not stop the job.';
+    } catch (err: any) {
+      console.error('Failed to stop job', err);
+      return 'Could not reach the server.';
+    }
+  };
+
   // Upload Complete Callback from MultiFileUploadModal
   const handleUploadSuccess = (product: Product) => {
     if (uploadModalState.mode === 'create_product') {
@@ -132,6 +214,8 @@ export default function App() {
           product={selectedProduct}
           onUpdateProduct={handleUpdateProduct}
           onApplyProduct={applyProduct}
+          onRunJob={handleRunJob}
+          onStopJob={handleStopJob}
           onOpenUploadModal={() =>
             setUploadModalState({ isOpen: true, mode: 'add_to_product' })
           }

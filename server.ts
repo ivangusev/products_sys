@@ -16,6 +16,15 @@ import {
   deleteImage,
 } from "./db/products.js";
 import { getPublicSettings, updateSettings } from "./db/settings.js";
+import { listActiveJobs } from "./db/jobs.js";
+import {
+  configureRunner,
+  initRunner,
+  enqueueIdentifyJob,
+  stopJob,
+  JobConflictError,
+} from "./server/jobs/runner.js";
+import { jobEvents } from "./server/jobs/events.js";
 
 // Root folder that holds one subfolder per product, keyed by product id
 // (titles are blank until the LLM step runs, so the id is the only stable,
@@ -110,6 +119,9 @@ async function startServer() {
     console.error("Check your .env DB_* settings, then run: npm run db:migrate");
     process.exit(1);
   }
+
+  configureRunner({ uploadsRoot: UPLOADS_ROOT });
+  await initRunner();
 
   app.use(express.json({ limit: "25mb" }));
 
@@ -247,7 +259,77 @@ async function startServer() {
     }
   });
 
-  // 7. Settings. The API key is write-only: this never returns the stored value,
+  // 7. Jobs.
+  // Enqueue product identification. This is what the "Run" button calls, and what
+  // the upload modal calls once a newly created product's files have all landed.
+  app.post("/api/products/:id/jobs", async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: "Invalid product id" });
+
+    try {
+      if (!(await productExists(id))) {
+        return res.status(404).json({ success: false, error: "Product not found" });
+      }
+      const job = await enqueueIdentifyJob(id);
+      res.json({ success: true, job });
+    } catch (err: any) {
+      if (err instanceof JobConflictError) {
+        return res.status(409).json({ success: false, error: err.message });
+      }
+      console.error("Failed to enqueue job:", err);
+      res.status(500).json({ success: false, error: "Failed to start job" });
+    }
+  });
+
+  app.post("/api/jobs/:jobId/stop", async (req, res) => {
+    const jobId = parseId(req.params.jobId);
+    if (!jobId) return res.status(400).json({ success: false, error: "Invalid job id" });
+
+    try {
+      const job = await stopJob(jobId);
+      if (!job) return res.status(404).json({ success: false, error: "Job not found" });
+      res.json({ success: true, job });
+    } catch (err: any) {
+      console.error("Failed to stop job:", err);
+      res.status(500).json({ success: false, error: "Failed to stop job" });
+    }
+  });
+
+  // Live job status. One-directional server -> client, so SSE rather than a
+  // websocket; EventSource also reconnects on its own.
+  app.get("/api/jobs/stream", async (req, res) => {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.flushHeaders();
+
+    const send = (event: string, data: unknown) => {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    // Opening snapshot so a client that connects mid-job is immediately correct.
+    try {
+      send("snapshot", { jobs: await listActiveJobs() });
+    } catch (err) {
+      console.error("Failed to send job snapshot:", err);
+    }
+
+    const unsubscribe = jobEvents.onChange((event) => send("job", event));
+
+    // Keeps intermediaries from dropping an idle connection.
+    const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), 25000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      res.end();
+    });
+  });
+
+  // 8. Settings. The API key is write-only: this never returns the stored value,
   // only whether one is set plus its last 4 characters.
   app.get("/api/settings", async (_req, res) => {
     try {
@@ -260,7 +342,7 @@ async function startServer() {
 
   // Omit openAiKey to leave the stored key untouched; send null or "" to clear it.
   app.put("/api/settings", async (req, res) => {
-    const { openAiKey, openAiModel } = req.body ?? {};
+    const { openAiKey, openAiModel, imageDeliveryMode } = req.body ?? {};
 
     if (openAiKey !== undefined && openAiKey !== null && typeof openAiKey !== "string") {
       return res.status(400).json({ success: false, error: "openAiKey must be a string or null" });
@@ -268,9 +350,14 @@ async function startServer() {
     if (openAiModel !== undefined && typeof openAiModel !== "string") {
       return res.status(400).json({ success: false, error: "openAiModel must be a string" });
     }
+    if (imageDeliveryMode !== undefined && typeof imageDeliveryMode !== "string") {
+      return res
+        .status(400)
+        .json({ success: false, error: "imageDeliveryMode must be a string" });
+    }
 
     try {
-      const settings = await updateSettings({ openAiKey, openAiModel });
+      const settings = await updateSettings({ openAiKey, openAiModel, imageDeliveryMode });
       res.json({ success: true, settings });
     } catch (err: any) {
       console.error("Failed to save settings:", err);

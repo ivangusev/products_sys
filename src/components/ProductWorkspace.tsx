@@ -31,13 +31,16 @@ import {
   Upload,
   X
 } from 'lucide-react';
-import { Product, ProductImage, ImageSource, ImageTag, ProductColor } from '../types';
+import { Product, ProductImage, ImageSource, isJobActive } from '../types';
 
 interface ProductWorkspaceProps {
   product: Product | null;
   onUpdateProduct: (updated: Product) => void;
   /** Replaces a product with the copy the server returned. */
   onApplyProduct: (product: Product) => void;
+  /** Starts identification. Resolves to an error message, or null on success. */
+  onRunJob: (productId: number) => Promise<string | null>;
+  onStopJob: (jobId: number) => Promise<string | null>;
   onOpenUploadModal?: () => void;
 }
 
@@ -49,25 +52,41 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   product,
   onUpdateProduct,
   onApplyProduct,
+  onRunJob,
+  onStopJob,
   onOpenUploadModal,
 }) => {
   const [activeTab, setActiveTab] = useState<'images' | 'specs' | 'woocommerce'>('images');
   const [imageFilter, setImageFilter] = useState<'all' | 'final' | 'raw' | 'ai' | 'nasbridge'>('all');
   const [isZipping, setIsZipping] = useState(false);
+  const [jobActionError, setJobActionError] = useState<string | null>(null);
 
   // DEFERRED: state for the colour/size editors on the (disabled) Specs tab.
   const [newColorName, setNewColorName] = useState('');
   const [newColorHex, setNewColorHex] = useState('#3b82f6');
   const [newSizeInput, setNewSizeInput] = useState('');
 
-  // DEFERRED: the pipeline routes return 501, so these never run. They are kept
-  // as inert stubs so the surrounding layout still renders and can be revived.
-  const isEnhancing = false;
+  // The identification job. isEnhancing drives the existing "running" styling in
+  // the workflow bar, so the live job state feeds straight into it.
+  const job = product?.job ?? null;
+  const isEnhancing = isJobActive(job);
+
+  const handleRun = async () => {
+    if (!product) return;
+    setJobActionError(await onRunJob(product.id));
+  };
+
+  const handleStop = async () => {
+    if (!job) return;
+    setJobActionError(await onStopJob(job.id));
+  };
+
+  // DEFERRED: the remaining pipeline routes return 501, so these never run. They
+  // are kept as inert stubs so the surrounding layout still renders.
   const isNasBridgeRunning = false;
   const isAutoFinalSetRunning = false;
   const isDelivering = false;
   const noop = () => {};
-  const handleEnhanceAll = noop;
   const handleNasBridge = noop;
   const handleAutoFinalSet = noop;
   const handleDeliverToWoo = noop;
@@ -225,11 +244,29 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
               <h2 className="text-xl font-bold text-slate-900 tracking-tight">
                 {product.title.trim() || 'Pending AI Product Name'}
               </h2>
-              {!product.title.trim() && (
+
+              {/* Live identification status, driven by the SSE job stream. */}
+              {job?.status === 'running' || job?.status === 'queued' ? (
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 uppercase tracking-wider inline-flex items-center gap-1.5">
+                  <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                  {job.status === 'queued' ? 'Queued' : 'Identifying'}
+                </span>
+              ) : job?.status === 'failed' ? (
+                <span
+                  className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-700 border border-red-200 uppercase tracking-wider"
+                  title={job.error || undefined}
+                >
+                  Identification failed
+                </span>
+              ) : job?.status === 'cancelled' ? (
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200 uppercase tracking-wider">
+                  Stopped
+                </span>
+              ) : !product.title.trim() ? (
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 uppercase tracking-wider">
                   Pending AI Title
                 </span>
-              )}
+              ) : null}
 
               {/* Upload Images Button Beside Product Title */}
               <button
@@ -260,6 +297,14 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             </div>
 
           </div>
+
+          {/* Job failure detail + any error from starting/stopping a job. */}
+          {(jobActionError || (job?.status === 'failed' && job.error)) && (
+            <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl flex items-start gap-2">
+              <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{jobActionError || job?.error}</span>
+            </div>
+          )}
 
           {/* Workflow Progress / Step Indication Bar */}
           {(() => {
@@ -329,11 +374,25 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                       <span>{overallStatusText}</span>
                     </div>
 
-                    {!(isEnhancing || isNasBridgeRunning) && (
+                    {isEnhancing ? (
                       <button
-                        onClick={handleEnhanceAll}
-                        className="px-2.5 py-0.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-[10px] font-bold flex items-center gap-1 shadow-2xs transition-colors"
-                        title="Run Pipeline"
+                        onClick={handleStop}
+                        className="px-2.5 py-0.5 bg-red-600 hover:bg-red-700 text-white rounded-md text-[10px] font-bold flex items-center gap-1 shadow-2xs transition-colors"
+                        title="Stop the running job"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                        <span>Stop</span>
+                      </button>
+                    ) : (
+                      <button
+                        onClick={handleRun}
+                        disabled={product.images.length === 0}
+                        className="px-2.5 py-0.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-md text-[10px] font-bold flex items-center gap-1 shadow-2xs transition-colors"
+                        title={
+                          product.images.length === 0
+                            ? 'Upload an image first'
+                            : 'Identify this product from its first image'
+                        }
                       >
                         <Play className="w-2.5 h-2.5 fill-white" />
                         <span>Run</span>
@@ -369,8 +428,8 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                         <span className="absolute -inset-1 rounded-full bg-indigo-500/50 animate-ping opacity-75" />
                       )}
                       <button
-                        onClick={handleEnhanceAll}
-                        disabled={isEnhancing}
+                        onClick={handleRun}
+                        disabled={isEnhancing || product.images.length === 0}
                         className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
                           step2State === 'active'
                             ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-500 ring-offset-1 animate-pulse'

@@ -60,6 +60,37 @@ export interface WooSyncStatus {
   lastError?: string;
 }
 
+export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+export interface Job {
+  id: number;
+  productId: number;
+  type: string;
+  status: JobStatus;
+  cancelRequested: boolean;
+  /** For identify_product, the name the model returned. */
+  result: string | null;
+  error: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const isJobActive = (job?: Job | null): boolean =>
+  job?.status === 'queued' || job?.status === 'running';
+
+/** Pushed over SSE whenever a job changes state. */
+export interface JobEvent {
+  jobId: number;
+  productId: number;
+  status: JobStatus;
+  error: string | null;
+  /** The product's title after the change, so a success updates the name directly. */
+  productTitle: string;
+  job: Job;
+}
+
 export interface Product {
   id: number;
   /** Empty string until the LLM step fills it in. */
@@ -67,6 +98,8 @@ export interface Product {
   images: ProductImage[];
   createdAt: string;
   updatedAt: string;
+  /** Most recent background job for this product, if any. */
+  job?: Job | null;
 
   // DEFERRED: no column yet
   sku?: string;

@@ -7,9 +7,11 @@ import {
   Image as ImageIcon,
   Settings,
   Sparkles,
-  Box
+  Box,
+  Loader2,
+  AlertCircle
 } from 'lucide-react';
-import { Product } from '../types';
+import { Product, Job } from '../types';
 
 interface ProductSidebarProps {
   products: Product[];
@@ -47,6 +49,41 @@ export const ProductSidebar: React.FC<ProductSidebarProps> = ({
       hour: '2-digit',
       minute: '2-digit',
     });
+
+  // Live identification status, updated by the SSE stream in App.tsx.
+  const getJobBadge = (job: Job | null | undefined, isPendingTitle: boolean) => {
+    if (job?.status === 'queued' || job?.status === 'running') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+          <Loader2 className="w-2.5 h-2.5 animate-spin" />
+          <span>{job.status === 'queued' ? 'Queued' : 'Identifying'}</span>
+        </span>
+      );
+    }
+
+    if (job?.status === 'failed') {
+      return (
+        <span
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-700 border border-red-200 shrink-0"
+          title={job.error || undefined}
+        >
+          <AlertCircle className="w-2.5 h-2.5" />
+          <span>Failed</span>
+        </span>
+      );
+    }
+
+    if (isPendingTitle) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
+          <Clock className="w-2.5 h-2.5 text-amber-600" />
+          <span>Pending AI</span>
+        </span>
+      );
+    }
+
+    return null;
+  };
 
   return (
     <aside className="w-full md:w-80 lg:w-80 bg-white border-r border-slate-200 flex flex-col h-full shrink-0">
@@ -154,12 +191,7 @@ export const ProductSidebar: React.FC<ProductSidebarProps> = ({
                     <span className="text-[10px] font-mono font-medium text-slate-400 truncate">
                       Product #{p.id}
                     </span>
-                    {isPendingTitle && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
-                        <Clock className="w-2.5 h-2.5 text-amber-600" />
-                        <span>Pending AI</span>
-                      </span>
-                    )}
+                    {getJobBadge(p.job, isPendingTitle)}
                   </div>
 
                   <h3 className={`text-xs leading-snug line-clamp-1 ${

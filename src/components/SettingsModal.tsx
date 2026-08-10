@@ -1,9 +1,24 @@
 import React, { useState, useEffect } from 'react';
-import { X, Settings, Key, Cpu, Eye, EyeOff, CheckCircle2, Loader2 } from 'lucide-react';
+import {
+  X,
+  Settings,
+  Key,
+  Cpu,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  Loader2,
+  Image as ImageIcon,
+} from 'lucide-react';
 
 /** What the server is willing to tell the browser. The API key is never included. */
 export interface AppSettings {
+  /** Raw stored value - normally "", since the picker's only option is empty. */
   openAiModel: string;
+  /** What an empty openAiModel resolves to server-side. Display only. */
+  openAiModelEffective: string;
+  /** "" = image URL (default), "base64" = inline upload. */
+  imageDeliveryMode: string;
   openAiKeySet: boolean;
   /** Last 4 characters of the stored key. */
   openAiKeyHint: string;
@@ -12,6 +27,7 @@ export interface AppSettings {
 /** undefined openAiKey means "leave the stored key alone". */
 export interface SettingsUpdate {
   openAiModel: string;
+  imageDeliveryMode: string;
   openAiKey?: string | null;
 }
 
@@ -28,7 +44,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onSave,
 }) => {
-  const [openAiModel, setOpenAiModel] = useState(settings.openAiModel || 'gpt-5');
+  const [openAiModel, setOpenAiModel] = useState(settings.openAiModel ?? '');
+  const [imageDeliveryMode, setImageDeliveryMode] = useState(settings.imageDeliveryMode ?? '');
   const [newApiKey, setNewApiKey] = useState('');
   // Only true once the user chooses to replace an existing key - the stored value
   // is never sent to the browser, so there is nothing to prefill.
@@ -41,7 +58,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // Re-sync whenever the modal is reopened, so it reflects what the server has.
   useEffect(() => {
     if (isOpen) {
-      setOpenAiModel(settings.openAiModel || 'gpt-5');
+      setOpenAiModel(settings.openAiModel ?? '');
+      setImageDeliveryMode(settings.imageDeliveryMode ?? '');
       setNewApiKey('');
       setIsEditingKey(!settings.openAiKeySet);
       setShowApiKey(false);
@@ -57,7 +75,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setErrorMsg(null);
 
     // Omitting openAiKey entirely leaves the stored key untouched.
-    const update: SettingsUpdate = { openAiModel };
+    const update: SettingsUpdate = { openAiModel, imageDeliveryMode };
     if (isEditingKey && newApiKey.trim()) {
       update.openAiKey = newApiKey.trim();
     }
@@ -80,7 +98,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleClearKey = async () => {
     setIsSaving(true);
     setErrorMsg(null);
-    const ok = await onSave({ openAiModel, openAiKey: null });
+    const ok = await onSave({ openAiModel, imageDeliveryMode, openAiKey: null });
     setIsSaving(false);
     if (ok) {
       setNewApiKey('');
@@ -184,15 +202,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <Cpu className="w-3.5 h-3.5 text-slate-500" />
                 AI Model Selection
               </label>
+              {/* The single option deliberately has an empty value: the model is
+                  left unset in the database and resolved server-side, so the
+                  effective model can change without a data migration. */}
               <select
                 value={openAiModel}
                 onChange={(e) => setOpenAiModel(e.target.value)}
                 className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-900 font-medium focus:outline-none focus:border-indigo-500"
               >
-                <option value="gpt-5">gpt-5 (Default)</option>
+                <option value="">Gpt 5</option>
               </select>
               <p className="text-[11px] text-slate-400 mt-1">
-                Primary vision & language model for image processing and product titling.
+                Primary vision &amp; language model for image processing and product titling.
+                {settings.openAiModelEffective && (
+                  <> Currently resolves to <span className="font-mono">{settings.openAiModelEffective}</span>.</>
+                )}
+              </p>
+            </div>
+
+            {/* Image Delivery Mode */}
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1 flex items-center gap-1.5">
+                <ImageIcon className="w-3.5 h-3.5 text-slate-500" />
+                Image delivery mode
+              </label>
+              <select
+                value={imageDeliveryMode}
+                onChange={(e) => setImageDeliveryMode(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-900 font-medium focus:outline-none focus:border-indigo-500"
+              >
+                <option value="">Image URL (default)</option>
+                <option value="base64">Base64 (inline upload)</option>
+              </select>
+              <p className="text-[11px] text-slate-400 mt-1">
+                {imageDeliveryMode === 'base64' ? (
+                  <>
+                    Image bytes are sent inline. Works on localhost with no public host,
+                    but is capped at 8MB per image.
+                  </>
+                ) : (
+                  <>
+                    OpenAI fetches the image from <span className="font-mono">APP_URL</span>/uploads,
+                    so that address must be reachable from the public internet. On localhost
+                    use Base64 instead.
+                  </>
+                )}
               </p>
             </div>
 

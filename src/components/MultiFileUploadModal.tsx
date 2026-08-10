@@ -188,6 +188,18 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
         onUploadSuccess(latestProduct);
       }
 
+      // Identification runs only when an upload creates a product, and only once
+      // every file has landed - the job needs an image to look at. Adding images
+      // to an existing product deliberately does not re-trigger it.
+      if (mode === 'create_product' && !hadError) {
+        try {
+          await fetch(`/api/products/${productId}/jobs`, { method: 'POST' });
+        } catch (err) {
+          // The upload itself succeeded; a failed trigger just means no auto-name.
+          console.error('Failed to start identification job', err);
+        }
+      }
+
       if (!hadError) {
         setItems([]);
         onClose();
