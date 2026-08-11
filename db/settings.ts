@@ -9,9 +9,17 @@ import { pool } from "./pool.js";
 const KEY_OPENAI_API_KEY = "openai_api_key";
 const KEY_OPENAI_MODEL = "openai_model";
 const KEY_IMAGE_DELIVERY_MODE = "image_delivery_mode";
+const KEY_IMAGE_MODEL = "openai_image_model";
 
 // Must be a vision-capable model - identification sends an image.
 export const DEFAULT_OPENAI_MODEL = "gpt-5.6";
+
+// The image generation/editing model. gpt-image-2 specifically, because it is the
+// first of the family that renders Hebrew reliably - gpt-image-1 garbles non-Latin
+// scripts, which would defeat the whole point of the generated marketing images.
+// Not exposed in the settings UI; it is an implementation detail of the pipeline,
+// overridable through the settings table if a newer model appears.
+export const DEFAULT_IMAGE_MODEL = "gpt-image-2";
 
 /** "" (default) sends a public URL; "base64" inlines the bytes. */
 export type ImageDeliveryMode = "" | "base64";
@@ -110,4 +118,9 @@ export async function getOpenAiModel(): Promise<string> {
 
 export async function getImageDeliveryMode(): Promise<ImageDeliveryMode> {
   return (await readSetting(KEY_IMAGE_DELIVERY_MODE)) === "base64" ? "base64" : "";
+}
+
+/** Server-side only. */
+export async function getImageModel(): Promise<string> {
+  return (await readSetting(KEY_IMAGE_MODEL)) || DEFAULT_IMAGE_MODEL;
 }

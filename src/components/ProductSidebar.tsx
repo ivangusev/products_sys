@@ -11,7 +11,7 @@ import {
   Loader2,
   AlertCircle
 } from 'lucide-react';
-import { Product, Job } from '../types';
+import { Product, Job, STAGE_LABELS } from '../types';
 
 interface ProductSidebarProps {
   products: Product[];
@@ -50,13 +50,21 @@ export const ProductSidebar: React.FC<ProductSidebarProps> = ({
       minute: '2-digit',
     });
 
-  // Live identification status, updated by the SSE stream in App.tsx.
+  // Live pipeline status, updated by the SSE stream in App.tsx.
   const getJobBadge = (job: Job | null | undefined, isPendingTitle: boolean) => {
     if (job?.status === 'queued' || job?.status === 'running') {
+      // The row is narrow, so the stage name goes in the tooltip and the badge
+      // shows only the count - enough to see the run is advancing.
+      const stage = job.stage ? STAGE_LABELS[job.stage] ?? job.stage : null;
+      const progress = job.stageTotal > 0 ? `${job.stageIndex}/${job.stageTotal}` : null;
+
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+        <span
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0"
+          title={stage ? `${stage}${progress ? ` ${progress}` : ''}` : undefined}
+        >
           <Loader2 className="w-2.5 h-2.5 animate-spin" />
-          <span>{job.status === 'queued' ? 'Queued' : 'Identifying'}</span>
+          <span>{job.status === 'queued' ? 'Queued' : progress || 'Working'}</span>
         </span>
       );
     }
@@ -203,6 +211,18 @@ export const ProductSidebar: React.FC<ProductSidebarProps> = ({
                   }`}>
                     {displayTitle}
                   </h3>
+
+                  {/* The Hebrew name, when the pipeline has produced one. RTL so
+                      mixed Hebrew/latin brand names read correctly. */}
+                  {p.titleHe?.trim() && (
+                    <p
+                      dir="rtl"
+                      lang="he"
+                      className="text-[11px] text-slate-500 line-clamp-1 text-right"
+                    >
+                      {p.titleHe}
+                    </p>
+                  )}
 
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
                     <span className="text-[10px] text-slate-400">

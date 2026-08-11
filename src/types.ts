@@ -1,6 +1,61 @@
-export type ImageSource = 'raw_supplier' | 'gpt_enhanced' | 'nanobanana' | 'nasbridge';
+/**
+ * Where an image came from.
+ * - raw_supplier  the file the user uploaded, untouched
+ * - normalized    sharp-processed copy of a supplier image - same pixels, squared
+ * - gpt_enhanced  gpt-image-2 redraw of a supplier image - repainted
+ * - web_sourced   harvested online and verified as the same product
+ * - gpt_created   newly generated marketing image
+ * nanobanana/nasbridge remain for old rows and the deferred pipelines.
+ */
+export type ImageSource =
+  | 'raw_supplier'
+  | 'normalized'
+  | 'gpt_enhanced'
+  | 'web_sourced'
+  | 'gpt_created'
+  | 'nanobanana'
+  | 'nasbridge';
 
-export type ImageTag = 'main product' | 'lifestyle' | 'color grid' | 'size grid' | 'banner' | 'video' | 'NAS' | 'studio';
+/** What a generated image depicts. Null on images that are just the product. */
+export type ImageKind =
+  | 'main'
+  | 'lifestyle'
+  | 'product_use'
+  | 'feature'
+  | 'size'
+  | 'color'
+  | 'installation';
+
+export const GENERATED_KINDS: ImageKind[] = [
+  'lifestyle',
+  'product_use',
+  'feature',
+  'size',
+  'color',
+  'installation',
+];
+
+export const KIND_LABELS: Record<ImageKind, string> = {
+  main: 'Main',
+  lifestyle: 'Lifestyle',
+  product_use: 'In use',
+  feature: 'Feature',
+  size: 'Size',
+  color: 'Colors',
+  installation: 'Installation',
+};
+
+export type ImageTag =
+  | 'main product'
+  | 'lifestyle'
+  | 'color grid'
+  | 'size grid'
+  | 'banner'
+  | 'video'
+  | 'NAS'
+  | 'studio'
+  /** Found by web search. Not checked against the supplier photos. */
+  | 'web search';
 
 // DEFERRED fields below are declared but not backed by any database column yet.
 // They stay in the types (rather than being deleted) so the existing layout can
@@ -19,13 +74,24 @@ export interface ProductImage {
   createdAt: string;
   updatedAt: string;
 
+  /** What a generated image depicts. Null for plain product shots. */
+  kind: ImageKind | null;
+  /** Categorization tags. Set by the pipeline; empty on raw uploads. */
+  tags: ImageTag[];
+  /** The supplier image this was derived from, so variants can be paired. */
+  derivedFromId: number | null;
+  /** Page a web-sourced image was harvested from. Provenance is always auditable. */
+  originUrl: string | null;
+  /** Hebrew alt text - the Hebrew product name for generated images. */
+  altHe: string | null;
+  width: number | null;
+  height: number | null;
+  /** The generation prompt, kept so prompts can be tuned against results. */
+  promptUsed: string | null;
+
   // DEFERRED: no column yet
-  tags?: ImageTag[];
-  promptUsed?: string;
   qualityScore?: number;
   notes?: string;
-  width?: number;
-  height?: number;
 }
 
 export interface ProductColor {
@@ -62,13 +128,34 @@ export interface WooSyncStatus {
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
+/** The five stages of an enrichment run, in order. */
+export type JobStage =
+  | 'research'
+  | 'harvest'
+  | 'normalize'
+  | 'enhance'
+  | 'generate';
+
+export const STAGE_LABELS: Record<JobStage, string> = {
+  research: 'Researching product',
+  harvest: 'Collecting web images',
+  normalize: 'Optimizing web images',
+  enhance: 'Enhancing supplier photos',
+  generate: 'Generating new images',
+};
+
 export interface Job {
   id: number;
   productId: number;
   type: string;
   status: JobStatus;
+  /** Which stage is running now. Null before the first stage / after finishing. */
+  stage: JobStage | null;
+  /** Position within the stage, e.g. 2 of 5. Both 0 when the stage has no items. */
+  stageIndex: number;
+  stageTotal: number;
   cancelRequested: boolean;
-  /** For identify_product, the name the model returned. */
+  /** A short human summary of what the run produced. */
   result: string | null;
   error: string | null;
   startedAt: string | null;
@@ -80,21 +167,41 @@ export interface Job {
 export const isJobActive = (job?: Job | null): boolean =>
   job?.status === 'queued' || job?.status === 'running';
 
-/** Pushed over SSE whenever a job changes state. */
+/**
+ * Pushed over SSE whenever a job changes state or advances a stage.
+ *
+ * Carries the whole product rather than just the title: the pipeline now adds
+ * images as it goes, so the browser needs the new rows too, and `publish()`
+ * already had to load the product to build this event. Null only if the product
+ * was deleted mid-run.
+ */
 export interface JobEvent {
   jobId: number;
   productId: number;
   status: JobStatus;
   error: string | null;
-  /** The product's title after the change, so a success updates the name directly. */
-  productTitle: string;
+  product: Product | null;
   job: Job;
+}
+
+/** What the research stage established about the product. Stored as one JSON column. */
+export interface ProductResearch {
+  brand: string;
+  modelCode: string;
+  /** Recorded for reference only - nothing gates on it. */
+  confidence: 'high' | 'medium' | 'low';
+  searchQueryUsed: string;
+  sourceUrls: string[];
 }
 
 export interface Product {
   id: number;
   /** Empty string until the LLM step fills it in. */
   title: string;
+  /** Hebrew translation of the title. Empty until the research stage runs. */
+  titleHe: string;
+  /** Null until the research stage runs. */
+  research: ProductResearch | null;
   images: ProductImage[];
   createdAt: string;
   updatedAt: string;

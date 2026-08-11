@@ -6,27 +6,35 @@ import {
   getQueuedJobIds,
   countRunningJobs,
   finishJob,
+  setJobStage,
   requestCancel,
   isCancelRequested,
   cancelIfQueued,
   reapInterruptedJobs,
 } from "../../db/jobs.js";
-import { getProduct, setProductTitle } from "../../db/products.js";
-import { getOpenAiKey, getOpenAiModel, getImageDeliveryMode } from "../../db/settings.js";
+import { getProduct } from "../../db/products.js";
 import {
-  identifyProductFromImage,
-  imageToDataUrl,
-  imageToPublicUrl,
-  OpenAiError,
-} from "./openai.js";
+  getOpenAiKey,
+  getOpenAiModel,
+  getImageModel,
+  getImageDeliveryMode,
+} from "../../db/settings.js";
+import { OpenAiError } from "./openai.js";
+import { ImageError } from "./images.js";
+import { runPipeline, CancelledError, PipelineContext } from "./pipeline/index.js";
 import { jobEvents } from "./events.js";
-import { Job } from "../../src/types.js";
+import { Job, JobStage } from "../../src/types.js";
 
+/**
+ * The enrichment pipeline. The old 'identify_product' string is still accepted so
+ * rows written before the pipeline existed continue to render.
+ */
+export const JOB_ENRICH_PRODUCT = "enrich_product";
 export const JOB_IDENTIFY_PRODUCT = "identify_product";
 
-// The work is a single HTTPS request, so this bounds OpenAI rate-limit pressure,
-// not CPU. Different products run concurrently up to this cap; a single product
-// never has more than one active job.
+// A run is mostly time spent awaiting OpenAI, so this bounds rate-limit pressure
+// rather than CPU. Different products run concurrently up to this cap; a single
+// product never has more than one active job.
 const CONCURRENCY = Math.max(1, Number(process.env.JOB_CONCURRENCY) || 3);
 
 // Cancellation needs to interrupt an in-flight fetch, which only in-memory state
@@ -41,6 +49,12 @@ export function configureRunner(opts: { uploadsRoot: string }) {
   uploadsRoot = opts.uploadsRoot;
 }
 
+/**
+ * Broadcasts a job change, carrying the whole product.
+ *
+ * The pipeline adds images as it goes, so the browser needs more than the title -
+ * and the product had to be loaded here anyway to build the event.
+ */
 async function publish(job: Job) {
   const product = await getProduct(job.productId);
   jobEvents.emitChange({
@@ -48,21 +62,21 @@ async function publish(job: Job) {
     productId: job.productId,
     status: job.status,
     error: job.error,
-    productTitle: product?.title ?? "",
+    product,
     job,
   });
 }
 
 export class JobConflictError extends Error {}
 
-/** Queues an identification job. One active job per product. */
+/** Queues an enrichment run. One active job per product. */
 export async function enqueueIdentifyJob(productId: number): Promise<Job> {
   const existing = await getActiveJobForProduct(productId);
   if (existing) {
     throw new JobConflictError("A job is already running for this product");
   }
 
-  const job = await insertJob(productId, JOB_IDENTIFY_PRODUCT);
+  const job = await insertJob(productId, JOB_ENRICH_PRODUCT);
   await publish(job);
   void pump();
   return job;
@@ -150,36 +164,61 @@ async function execute(job: Job): Promise<void> {
       }));
     }
 
-    // For now only the first image is sent. images are already ordered oldest
-    // first by getProduct, so this is the first file the user uploaded.
-    const firstImage = product.images[0];
-    const mode = await getImageDeliveryMode();
-    const imageUrl =
-      mode === "base64"
-        ? imageToDataUrl(uploadsRoot, product.id, firstImage.filename)
-        : imageToPublicUrl(product.id, firstImage.filename);
-
-    const productName = await identifyProductFromImage({
+    const ctx: PipelineContext = {
+      jobId: job.id,
+      productId: job.productId,
       apiKey,
       model: await getOpenAiModel(),
-      imageUrl,
+      imageModel: await getImageModel(),
+      deliveryMode: await getImageDeliveryMode(),
+      uploadsRoot,
       signal: controller.signal,
-    });
 
-    // The request can finish just as a stop lands; honour the stop.
+      checkCancelled: async () => {
+        if (await isCancelRequested(job.id)) throw new CancelledError();
+      },
+
+      // Each stage change is written and broadcast, so a run that takes minutes
+      // reports where it actually is instead of an undifferentiated spinner.
+      setStage: async (stage: JobStage, index = 0, total = 0) => {
+        const updated = await setJobStage(job.id, stage, index, total);
+        if (updated) await publish(updated);
+      },
+
+      reloadProduct: async () => {
+        const fresh = await getProduct(job.productId);
+        if (!fresh) throw new Error("Product was deleted while the job was running");
+        return fresh;
+      },
+
+      // Replaced by runPipeline with a collector; this is only a safe default.
+      note: () => {},
+    };
+
+    const outcome = await runPipeline(ctx);
+
+    // The run can finish just as a stop lands; honour the stop.
     if (await isCancelRequested(job.id)) {
       return void (await settle(job.id, "cancelled", { error: "Stopped" }));
     }
 
-    await setProductTitle(product.id, productName);
-    await settle(job.id, "succeeded", { result: productName });
+    await settle(job.id, "succeeded", {
+      result: outcome.summary,
+      // Non-fatal notes ride along in `error` so the UI can show why a stage
+      // produced nothing - "no web images found" is worth seeing on a success.
+      error: outcome.notes.length > 0 ? outcome.notes.join(" · ") : null,
+    });
   } catch (err: any) {
-    if (err?.name === "AbortError") {
+    if (err?.name === "AbortError" || err instanceof CancelledError) {
+      // Everything completed before the stop stays persisted - stages commit as
+      // they go precisely so a stop does not throw away paid-for work.
       await settle(job.id, "cancelled", { error: "Stopped" });
       return;
     }
     const message =
-      err instanceof OpenAiError ? err.message : `Unexpected error: ${err?.message ?? err}`;
+      err instanceof OpenAiError || err instanceof ImageError
+        ? err.message
+        : `Unexpected error: ${err?.message ?? err}`;
     await settle(job.id, "failed", { error: message });
   }
 }

@@ -1,12 +1,27 @@
 import { pool } from "./pool.js";
 import { getLatestJobsByProduct, getLatestJobForProduct } from "./jobs.js";
-import { Product, ProductImage, ImageSource } from "../src/types.js";
+import {
+  Product,
+  ProductImage,
+  ProductResearch,
+  ImageSource,
+  ImageKind,
+  ImageTag,
+} from "../src/types.js";
 
 // All SQL for products + product_images lives here. Routes never write SQL.
+
+// Every column the two selects need, in one place - the list is now long enough
+// that keeping the product and list queries in sync by hand invites drift.
+const IMAGE_COLUMNS = `id, product_id, filename, source, kind, tags, derived_from_id,
+                       origin_url, alt_he, width, height, prompt_used,
+                       in_final_set, created_at, updated_at`;
 
 interface ProductRow {
   id: number;
   title: string;
+  title_he: string;
+  research_json: unknown;
   created_at: string;
   updated_at: string;
 }
@@ -16,6 +31,14 @@ interface ImageRow {
   product_id: number;
   filename: string;
   source: ImageSource;
+  kind: ImageKind | null;
+  tags: unknown;
+  derived_from_id: number | null;
+  origin_url: string | null;
+  alt_he: string | null;
+  width: number | null;
+  height: number | null;
+  prompt_used: string | null;
   in_final_set: number;
   created_at: string;
   updated_at: string;
@@ -25,20 +48,62 @@ interface ImageRow {
 // is on). The API has always spoken ISO-8601, so normalise here.
 const toIso = (value: string) => new Date(value.replace(" ", "T")).toISOString();
 
+/**
+ * MariaDB stores JSON as LONGTEXT, so mysql2 returns a string here. Accept either
+ * shape, and treat anything malformed as "no tags" rather than failing the read.
+ */
+const parseTags = (value: unknown): ImageTag[] => {
+  if (value == null) return [];
+  if (Array.isArray(value)) return value as ImageTag[];
+  if (typeof value !== "string") return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? (parsed as ImageTag[]) : [];
+  } catch {
+    return [];
+  }
+};
+
 const mapImage = (row: ImageRow): ProductImage => ({
   id: row.id,
   productId: row.product_id,
   filename: row.filename,
   url: `/uploads/${row.product_id}/${encodeURIComponent(row.filename)}`,
   source: row.source,
+  kind: row.kind,
+  tags: parseTags(row.tags),
+  derivedFromId: row.derived_from_id,
+  originUrl: row.origin_url,
+  altHe: row.alt_he,
+  width: row.width,
+  height: row.height,
+  promptUsed: row.prompt_used,
   inFinalSet: Boolean(row.in_final_set),
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
 });
 
+/**
+ * MariaDB's JSON is LONGTEXT underneath, so mysql2 hands it back as a string here
+ * (unlike MySQL 8, which parses it). Accept either, and never let a malformed row
+ * take down a product listing.
+ */
+const parseResearch = (value: unknown): ProductResearch | null => {
+  if (value == null) return null;
+  if (typeof value === "object") return value as ProductResearch;
+  if (typeof value !== "string") return null;
+  try {
+    return JSON.parse(value) as ProductResearch;
+  } catch {
+    return null;
+  }
+};
+
 const mapProduct = (row: ProductRow, images: ProductImage[]): Product => ({
   id: row.id,
   title: row.title,
+  titleHe: row.title_he,
+  research: parseResearch(row.research_json),
   images,
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
@@ -46,15 +111,14 @@ const mapProduct = (row: ProductRow, images: ProductImage[]): Product => ({
 
 export async function listProducts(): Promise<Product[]> {
   const [productRows] = await pool.query<any[]>(
-    "SELECT id, title, created_at, updated_at FROM products ORDER BY created_at DESC, id DESC"
+    `SELECT id, title, title_he, research_json, created_at, updated_at
+       FROM products ORDER BY created_at DESC, id DESC`
   );
   if (productRows.length === 0) return [];
 
   // One extra query for every image, stitched in JS - not N+1 per product.
   const [imageRows] = await pool.query<any[]>(
-    `SELECT id, product_id, filename, source, in_final_set, created_at, updated_at
-       FROM product_images
-      ORDER BY created_at ASC, id ASC`
+    `SELECT ${IMAGE_COLUMNS} FROM product_images ORDER BY created_at ASC, id ASC`
   );
 
   const imagesByProduct = new Map<number, ProductImage[]>();
@@ -78,14 +142,14 @@ export async function listProducts(): Promise<Product[]> {
 
 export async function getProduct(id: number): Promise<Product | null> {
   const [productRows] = await pool.query<any[]>(
-    "SELECT id, title, created_at, updated_at FROM products WHERE id = ?",
+    `SELECT id, title, title_he, research_json, created_at, updated_at
+       FROM products WHERE id = ?`,
     [id]
   );
   if (productRows.length === 0) return null;
 
   const [imageRows] = await pool.query<any[]>(
-    `SELECT id, product_id, filename, source, in_final_set, created_at, updated_at
-       FROM product_images
+    `SELECT ${IMAGE_COLUMNS} FROM product_images
       WHERE product_id = ?
       ORDER BY created_at ASC, id ASC`,
     [id]
@@ -105,6 +169,27 @@ export async function setProductTitle(id: number, title: string): Promise<void> 
   );
 }
 
+/**
+ * Written by the research stage. Both names and the research payload land in one
+ * statement so a product is never briefly named in English but not in Hebrew.
+ * Columns are VARCHAR(255); the model is asked for short names but truncate
+ * defensively rather than letting a long answer fail the whole run.
+ */
+export async function setProductNames(
+  id: number,
+  titleEn: string,
+  titleHe: string,
+  research: ProductResearch
+): Promise<void> {
+  await pool.query(
+    `UPDATE products
+        SET title = ?, title_he = ?, research_json = ?, updated_at = CURRENT_TIMESTAMP(3)
+      WHERE id = ?`,
+    [titleEn.slice(0, 255), titleHe.slice(0, 255), JSON.stringify(research), id]
+  );
+}
+
+
 export async function productExists(id: number): Promise<boolean> {
   const [rows] = await pool.query<any[]>("SELECT 1 FROM products WHERE id = ?", [id]);
   return rows.length > 0;
@@ -116,14 +201,47 @@ export async function createProduct(): Promise<number> {
   return result.insertId as number;
 }
 
+/** Everything the pipeline can record about an image it produced. */
+export interface AddImageOptions {
+  source?: ImageSource;
+  kind?: ImageKind | null;
+  tags?: ImageTag[];
+  derivedFromId?: number | null;
+  originUrl?: string | null;
+  altHe?: string | null;
+  width?: number | null;
+  height?: number | null;
+  promptUsed?: string | null;
+}
+
 export async function addImage(
   productId: number,
   filename: string,
-  source: ImageSource = "raw_supplier"
+  options: AddImageOptions | ImageSource = "raw_supplier"
 ): Promise<number> {
+  // The upload route calls this with a bare source string; the pipeline passes an
+  // options object. Accepting both keeps server.ts untouched.
+  const opts: AddImageOptions =
+    typeof options === "string" ? { source: options } : options;
+
   const [result] = await pool.query<any>(
-    "INSERT INTO product_images (product_id, filename, source) VALUES (?, ?, ?)",
-    [productId, filename, source]
+    `INSERT INTO product_images
+       (product_id, filename, source, kind, tags, derived_from_id, origin_url,
+        alt_he, width, height, prompt_used)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      productId,
+      filename,
+      opts.source ?? "raw_supplier",
+      opts.kind ?? null,
+      opts.tags && opts.tags.length > 0 ? JSON.stringify(opts.tags) : null,
+      opts.derivedFromId ?? null,
+      opts.originUrl?.slice(0, 1024) ?? null,
+      opts.altHe?.slice(0, 255) ?? null,
+      opts.width ?? null,
+      opts.height ?? null,
+      opts.promptUsed ?? null,
+    ]
   );
   await touchProduct(productId);
   return result.insertId as number;
@@ -134,9 +252,7 @@ export async function getImage(
   imageId: number
 ): Promise<ImageRow | null> {
   const [rows] = await pool.query<any[]>(
-    `SELECT id, product_id, filename, source, in_final_set, created_at, updated_at
-       FROM product_images
-      WHERE id = ? AND product_id = ?`,
+    `SELECT ${IMAGE_COLUMNS} FROM product_images WHERE id = ? AND product_id = ?`,
     [imageId, productId]
   );
   return rows.length > 0 ? (rows[0] as ImageRow) : null;

@@ -1,5 +1,5 @@
 import { pool } from "./pool.js";
-import { Job, JobStatus } from "../src/types.js";
+import { Job, JobStatus, JobStage } from "../src/types.js";
 
 // All SQL for the jobs table. The runner in server/jobs/runner.ts owns the
 // behaviour; this module only reads and writes rows.
@@ -9,6 +9,9 @@ interface JobRow {
   product_id: number;
   type: string;
   status: JobStatus;
+  stage: JobStage | null;
+  stage_index: number;
+  stage_total: number;
   cancel_requested: number;
   result: string | null;
   error: string | null;
@@ -26,6 +29,9 @@ export const mapJob = (row: JobRow): Job => ({
   productId: row.product_id,
   type: row.type,
   status: row.status,
+  stage: row.stage,
+  stageIndex: Number(row.stage_index),
+  stageTotal: Number(row.stage_total),
   cancelRequested: Boolean(row.cancel_requested),
   result: row.result,
   error: row.error,
@@ -35,7 +41,8 @@ export const mapJob = (row: JobRow): Job => ({
   updatedAt: toIso(row.updated_at),
 });
 
-const SELECT_COLS = `id, product_id, type, status, cancel_requested, result, error,
+const SELECT_COLS = `id, product_id, type, status, stage, stage_index, stage_total,
+                     cancel_requested, result, error,
                      started_at, finished_at, created_at, updated_at`;
 
 export const ACTIVE_STATUSES: JobStatus[] = ["queued", "running"];
@@ -127,14 +134,36 @@ export async function countRunningJobs(): Promise<number> {
   return Number(rows[0].c);
 }
 
+/**
+ * Records which stage a run has reached. Written before each stage starts and as
+ * it advances through its items, so the browser can show "Verifying 2 of 5"
+ * rather than an undifferentiated spinner for several minutes.
+ */
+export async function setJobStage(
+  id: number,
+  stage: JobStage,
+  index = 0,
+  total = 0
+): Promise<Job | null> {
+  await pool.query(
+    "UPDATE jobs SET stage = ?, stage_index = ?, stage_total = ? WHERE id = ?",
+    [stage, index, total, id]
+  );
+  return getJob(id);
+}
+
 export async function finishJob(
   id: number,
   status: Extract<JobStatus, "succeeded" | "failed" | "cancelled">,
   opts: { result?: string | null; error?: string | null } = {}
 ): Promise<Job | null> {
+  // Clearing the stage matters: a failed run that keeps stage='enhance' reads in
+  // the UI as though it were still enhancing.
   await pool.query(
     `UPDATE jobs
-        SET status = ?, result = ?, error = ?, finished_at = CURRENT_TIMESTAMP(3)
+        SET status = ?, result = ?, error = ?, stage = NULL,
+            stage_index = 0, stage_total = 0,
+            finished_at = CURRENT_TIMESTAMP(3)
       WHERE id = ?`,
     [status, opts.result ?? null, opts.error ?? null, id]
   );

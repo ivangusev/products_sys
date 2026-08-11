@@ -25,50 +25,17 @@ import {
   JobConflictError,
 } from "./server/jobs/runner.js";
 import { jobEvents } from "./server/jobs/events.js";
-
-// Root folder that holds one subfolder per product, keyed by product id
-// (titles are blank until the LLM step runs, so the id is the only stable,
-// always-available folder key).
-const UPLOADS_ROOT = path.join(process.cwd(), "uploads");
-if (!fs.existsSync(UPLOADS_ROOT)) {
-  fs.mkdirSync(UPLOADS_ROOT, { recursive: true });
-}
-
-const getProductUploadDir = (productId: number | string) => {
-  const dir = path.join(UPLOADS_ROOT, String(productId));
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  return dir;
-};
+// Uploads live here rather than in this file because the enrichment pipeline
+// writes files too, and every writer needs the same atomic never-overwrite rule.
+import {
+  UPLOADS_ROOT,
+  getProductUploadDir,
+  reserveFilename,
+} from "./server/uploads.js";
 
 const parseId = (value: string): number | null => {
   const id = Number(value);
   return Number.isInteger(id) && id > 0 ? id : null;
-};
-
-// Never overwrite an existing file - if the name is taken, append " (1)", " (2)".
-//
-// Reservation is atomic: uploads run in parallel, so an existsSync-then-write
-// check would let two files racing on the same name both settle on the same
-// candidate, and the second INSERT would then trip uq_product_images_file.
-// Creating with the "wx" flag claims the name at the filesystem level instead,
-// and multer truncates the placeholder when it opens the file for writing.
-const reserveFilename = (dir: string, originalName: string) => {
-  const ext = path.extname(originalName);
-  const base = path.basename(originalName, ext).replace(/[^a-zA-Z0-9_-]+/g, "_") || "image";
-
-  let counter = 0;
-  for (;;) {
-    const candidate = counter === 0 ? `${base}${ext}` : `${base} (${counter})${ext}`;
-    try {
-      fs.closeSync(fs.openSync(path.join(dir, candidate), "wx"));
-      return candidate;
-    } catch (err: any) {
-      if (err.code !== "EEXIST") throw err;
-      counter += 1;
-    }
-  }
 };
 
 const uploadStorage = multer.diskStorage({

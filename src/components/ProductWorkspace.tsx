@@ -31,7 +31,14 @@ import {
   Upload,
   X
 } from 'lucide-react';
-import { Product, ProductImage, ImageSource, isJobActive } from '../types';
+import {
+  Product,
+  ProductImage,
+  ImageSource,
+  isJobActive,
+  KIND_LABELS,
+  STAGE_LABELS,
+} from '../types';
 
 interface ProductWorkspaceProps {
   product: Product | null;
@@ -57,7 +64,8 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   onOpenUploadModal,
 }) => {
   const [activeTab, setActiveTab] = useState<'images' | 'specs' | 'woocommerce'>('images');
-  const [imageFilter, setImageFilter] = useState<'all' | 'final' | 'raw' | 'ai' | 'nasbridge'>('all');
+  const [imageFilter, setImageFilter] =
+    useState<'all' | 'final' | 'raw' | 'ai' | 'web' | 'nasbridge'>('all');
   const [isZipping, setIsZipping] = useState(false);
   const [jobActionError, setJobActionError] = useState<string | null>(null);
 
@@ -66,10 +74,18 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   const [newColorHex, setNewColorHex] = useState('#3b82f6');
   const [newSizeInput, setNewSizeInput] = useState('');
 
-  // The identification job. isEnhancing drives the existing "running" styling in
+  // The enrichment job. isEnhancing drives the existing "running" styling in
   // the workflow bar, so the live job state feeds straight into it.
   const job = product?.job ?? null;
   const isEnhancing = isJobActive(job);
+
+  // "Verifying 2 of 5" rather than an undifferentiated spinner - a full run takes
+  // minutes, so which stage it is on is the only useful progress signal there is.
+  const stageLabel = (() => {
+    if (!job?.stage) return null;
+    const base = STAGE_LABELS[job.stage] ?? job.stage;
+    return job.stageTotal > 0 ? `${base} ${job.stageIndex}/${job.stageTotal}` : base;
+  })();
 
   const handleRun = async () => {
     if (!product) return;
@@ -115,14 +131,23 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   // the stored name is shown as-is rather than derived from title/tags.
   const getImageFileName = (img: ProductImage): string => img.filename;
 
-  // Filtered Images
-  const filteredImages = product.images.filter((img) => {
-    if (imageFilter === 'final') return img.inFinalSet;
-    if (imageFilter === 'raw') return img.source === 'raw_supplier';
-    if (imageFilter === 'ai') return img.source === 'gpt_enhanced' || img.source === 'nanobanana';
-    if (imageFilter === 'nasbridge') return img.source === 'nasbridge';
-    return true;
-  });
+  // Which sources each filter tab covers, in one place so the tab counts and the
+  // grid can never disagree about what a tab means.
+  const FILTERS: Record<string, (img: ProductImage) => boolean> = {
+    all: () => true,
+    final: (img) => img.inFinalSet,
+    raw: (img) => img.source === 'raw_supplier',
+    ai: (img) =>
+      img.source === 'gpt_enhanced' ||
+      img.source === 'gpt_created' ||
+      img.source === 'nanobanana',
+    web: (img) => img.source === 'web_sourced',
+    nasbridge: (img) => img.source === 'nasbridge',
+  };
+
+  const countMatching = (key: string) => product.images.filter(FILTERS[key]).length;
+
+  const filteredImages = product.images.filter(FILTERS[imageFilter] ?? FILTERS.all);
 
   const finalSetImages = product.images.filter((img) => img.inFinalSet && img.source !== 'raw_supplier');
 
@@ -206,29 +231,55 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     onUpdateProduct({ ...product, [field]: value, updatedAt: new Date().toISOString() });
   };
 
-  // Helper Badge Color for Source
+  // Helper Badge Color for Source.
+  //
+  // 'normalized' and 'gpt_enhanced' are deliberately distinguishable: both are
+  // derived from the same supplier photo, but one preserves the product's real
+  // pixels and the other is repainted by the model, and that difference is the
+  // whole reason both are kept.
+  const BADGE_STYLES: Record<ImageSource, { label: string; className: string }> = {
+    raw_supplier: {
+      label: 'Supplier Raw',
+      className: 'bg-slate-800 text-slate-200',
+    },
+    // Legacy: the pipeline no longer produces these, but the enum value and old
+    // rows can still exist, so keep a badge rather than rendering nothing.
+    normalized: {
+      label: 'Optimized',
+      className: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
+    },
+    gpt_enhanced: {
+      label: 'GPT enhanced',
+      className: 'bg-purple-100 text-purple-800 border border-purple-200',
+    },
+    gpt_created: {
+      label: 'GPT created',
+      className: 'bg-purple-100 text-purple-800 border border-purple-200',
+    },
+    nanobanana: {
+      label: 'GPT created',
+      className: 'bg-purple-100 text-purple-800 border border-purple-200',
+    },
+    web_sourced: {
+      label: 'Web verified',
+      className: 'bg-amber-100 text-amber-800 border border-amber-200',
+    },
+    nasbridge: {
+      label: 'NAS',
+      className: 'bg-cyan-100 text-cyan-800 border border-cyan-300',
+    },
+  };
+
   const getSourceBadge = (source: ImageSource) => {
-    switch (source) {
-      case 'raw_supplier':
-        return (
-          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-slate-800 text-slate-200 shadow-xs">
-            Supplier Raw
-          </span>
-        );
-      case 'gpt_enhanced':
-      case 'nanobanana':
-        return (
-          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-purple-100 text-purple-800 border border-purple-200 shadow-xs">
-            GPT created
-          </span>
-        );
-      case 'nasbridge':
-        return (
-          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-cyan-100 text-cyan-800 border border-cyan-300 shadow-xs">
-            NAS
-          </span>
-        );
-    }
+    const badge = BADGE_STYLES[source];
+    if (!badge) return null;
+    return (
+      <span
+        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider shadow-xs ${badge.className}`}
+      >
+        {badge.label}
+      </span>
+    );
   };
 
   return (
@@ -241,15 +292,33 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             
             <div className="flex items-center gap-3 flex-wrap">
-              <h2 className="text-xl font-bold text-slate-900 tracking-tight">
-                {product.title.trim() || 'Pending AI Product Name'}
-              </h2>
+              <div className="min-w-0">
+                <h2 className="text-xl font-bold text-slate-900 tracking-tight">
+                  {product.title.trim() || 'Pending AI Product Name'}
+                </h2>
+                {/* The Hebrew name is what actually ships to the Israeli store, so
+                    it sits with the title rather than buried in a details tab.
+                    dir="rtl" is required - without it punctuation and any latin
+                    brand name inside the string render in the wrong order. */}
+                {product.titleHe.trim() && (
+                  <p
+                    dir="rtl"
+                    lang="he"
+                    className="text-sm font-semibold text-slate-500 mt-0.5 text-right"
+                  >
+                    {product.titleHe}
+                  </p>
+                )}
+              </div>
 
-              {/* Live identification status, driven by the SSE job stream. */}
+              {/* Live pipeline status, driven by the SSE job stream. */}
               {job?.status === 'running' || job?.status === 'queued' ? (
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 uppercase tracking-wider inline-flex items-center gap-1.5">
+                <span
+                  className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 uppercase tracking-wider inline-flex items-center gap-1.5"
+                  title={stageLabel || undefined}
+                >
                   <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                  {job.status === 'queued' ? 'Queued' : 'Identifying'}
+                  {job.status === 'queued' ? 'Queued' : stageLabel || 'Working'}
                 </span>
               ) : job?.status === 'failed' ? (
                 <span
@@ -306,9 +375,24 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             </div>
           )}
 
+          {/* Notes from a run that succeeded but skipped something - a single
+              image the model refused, or web search returning nothing. Without
+              this, a missing image looks like a silent failure. */}
+          {job?.status === 'succeeded' && job.error && (
+            <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl flex items-start gap-2">
+              <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{job.error}</span>
+            </div>
+          )}
+
           {/* Workflow Progress / Step Indication Bar */}
           {(() => {
-            const hasGptImages = product.images.some(img => img.source === 'gpt_enhanced' || img.source === 'nanobanana');
+            const hasGptImages = product.images.some(
+              img =>
+                img.source === 'gpt_enhanced' ||
+                img.source === 'gpt_created' ||
+                img.source === 'nanobanana'
+            );
             const hasNasImages = product.images.some(img => img.source === 'nasbridge');
             const isReady = product.status === 'final_set_ready' || product.status === 'delivered' || finalSetImages.length > 0;
 
@@ -318,15 +402,27 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             let step3State: StepState = 'pending';
             let step4State: StepState = 'pending';
 
+            // Step 2 is the whole enrichment run. It is keyed off the job rather
+            // than off any particular image source, because a legitimate run can
+            // end with no generated images at all (a product that warrants none,
+            // or a re-run with nothing left to add) and that is still finished.
             if (isEnhancing) {
               step2State = 'active';
-            } else if (hasGptImages || hasNasImages || isReady || product.status === 'enhancing' || product.status === 'nasbridge_processed') {
+            } else if (
+              job?.status === 'succeeded' ||
+              product.title.trim() ||
+              hasGptImages ||
+              hasNasImages ||
+              isReady
+            ) {
               step2State = 'finished';
             }
 
+            // DEFERRED: steps 3 and 4 are the NasBridge/final-set pipelines, which
+            // still return 501, so they stay pending rather than faking progress.
             if (isNasBridgeRunning) {
               step3State = 'active';
-            } else if (hasNasImages || isReady || product.status === 'nasbridge_processed') {
+            } else if (hasNasImages || isReady) {
               step3State = 'finished';
             }
 
@@ -341,13 +437,18 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             let overallStatusColor = 'bg-slate-100 text-slate-700 border-slate-200';
 
             if (isEnhancing || isNasBridgeRunning) {
-              overallStatusText = 'Process Active';
+              // While a run is live the stage is far more informative than the
+              // fact that something is happening.
+              overallStatusText = stageLabel || 'Process Active';
               overallStatusColor = 'bg-indigo-50 text-indigo-700 border-indigo-200';
             } else if (step4State === 'finished') {
               overallStatusText = 'Process Finished';
               overallStatusColor = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+            } else if (job?.status === 'failed') {
+              overallStatusText = 'Enrichment Failed';
+              overallStatusColor = 'bg-red-50 text-red-700 border-red-200';
             } else if (step2State === 'finished' || step3State === 'finished') {
-              overallStatusText = 'Process Paused / In Progress';
+              overallStatusText = 'Enriched';
               overallStatusColor = 'bg-amber-50 text-amber-700 border-amber-200';
             }
 
@@ -391,7 +492,8 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                         title={
                           product.images.length === 0
                             ? 'Upload an image first'
-                            : 'Identify this product from its first image'
+                            : 'Identify the product, find it online, optimize every image ' +
+                              'and generate new marketing images in Hebrew'
                         }
                       >
                         <Play className="w-2.5 h-2.5 fill-white" />
@@ -437,13 +539,15 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                             ? 'bg-indigo-600 text-white shadow-xs ring-1 ring-indigo-200'
                             : 'bg-white text-slate-400 border border-slate-300 hover:border-indigo-400 hover:text-indigo-600'
                         }`}
-                        title="Click to run GPT Image Analyze & Enhance"
+                        title="Identify, source, optimize and generate images with GPT"
                       >
                         <Wand2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                     <span className="text-[11px] font-bold text-slate-800 mt-1 leading-tight text-center max-w-[120px]">
-                      images analyze & enhance by GPT
+                      {step2State === 'active' && stageLabel
+                        ? stageLabel
+                        : 'identify & enhance by GPT'}
                     </span>
                   </div>
 
@@ -600,7 +704,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                       : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
                   }`}
                 >
-                  Supplier Raw ({product.images.filter(i => i.source === 'raw_supplier').length})
+                  Supplier Raw ({countMatching('raw')})
                 </button>
 
                 <button
@@ -611,7 +715,18 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                       : 'bg-purple-50 text-purple-700 hover:bg-purple-100'
                   }`}
                 >
-                  GPT created ({product.images.filter(i => i.source === 'gpt_enhanced' || i.source === 'nanobanana').length})
+                  GPT created ({countMatching('ai')})
+                </button>
+
+                <button
+                  onClick={() => setImageFilter('web')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    imageFilter === 'web'
+                      ? 'bg-amber-500 text-white'
+                      : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+                  }`}
+                >
+                  Web verified ({countMatching('web')})
                 </button>
 
                 <button
@@ -667,18 +782,26 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                         : 'border border-slate-200 hover:border-slate-300 shadow-2xs'
                     }`}
                   >
-                    {/* Top Image Preview Area */}
-                    <div className="relative aspect-4/3 bg-slate-100 overflow-hidden">
+                    {/* Top Image Preview Area.
+                        Square and object-contain: pipeline output is already
+                        1600x1600, and cropping a product photo to fill a 4:3 box
+                        is how you end up unable to see the item you are judging. */}
+                    <div className="relative aspect-square bg-white overflow-hidden">
                       <img
                         src={img.url}
                         alt={fileName}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        className="w-full h-full object-contain"
                       />
 
                       {/* Source Origin Badge */}
-                      <div className="absolute top-3 left-3 z-10">
+                      <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5">
                         {getSourceBadge(img.source)}
+                        {img.kind && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-white/90 text-slate-700 border border-slate-200 backdrop-blur-xs shadow-xs">
+                            {KIND_LABELS[img.kind] ?? img.kind}
+                          </span>
+                        )}
                       </div>
 
                       {/* Final Set Selection Toggle (Excluded for raw supplier images) */}
@@ -703,21 +826,61 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                       
                       {/* Image File Name Display */}
                       <div className="bg-slate-50 border border-slate-200/80 p-2.5 rounded-lg space-y-0.5">
-                        <span className="text-[10px] font-bold uppercase text-slate-400 tracking-wider block">
-                          Image File Name
-                        </span>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-[10px] font-bold uppercase text-slate-400 tracking-wider block">
+                            Image File Name
+                          </span>
+                          {img.width && img.height && (
+                            <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                              {img.width}×{img.height}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs font-mono font-medium text-slate-800 break-all leading-tight">
                           {fileName}
                         </p>
                       </div>
 
-                      {/* DEFERRED: image tags are not stored yet, so this reads as unset. */}
-                      <div className="flex items-center justify-between text-xs pt-0.5 opacity-50" title={DEFERRED_TITLE}>
-                        <span className="text-[11px] font-semibold text-slate-500">Categorization Tag:</span>
-                        <span className="px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-500 border border-slate-200">
-                          {img.tags?.[0] || 'Not set'}
-                        </span>
-                      </div>
+                      {/* Provenance for harvested images. Always shown, never
+                          hidden - where a web image came from is exactly the
+                          thing you need to be able to check later. */}
+                      {img.originUrl && (
+                        <a
+                          href={img.originUrl}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="text-[11px] text-amber-700 hover:text-amber-800 hover:underline flex items-center gap-1 break-all"
+                          title={img.originUrl}
+                        >
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{img.originUrl}</span>
+                        </a>
+                      )}
+
+
+                      {/* Set by the pipeline for the images it produces. Raw
+                          uploads and optimized copies stay unset, so those still
+                          read as deferred rather than pretending to be classified. */}
+                      {(() => {
+                        const tag = img.tags?.[0];
+                        return (
+                          <div
+                            className={`flex items-center justify-between text-xs pt-0.5 ${tag ? '' : 'opacity-50'}`}
+                            title={tag ? undefined : DEFERRED_TITLE}
+                          >
+                            <span className="text-[11px] font-semibold text-slate-500">Categorization Tag:</span>
+                            <span
+                              className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
+                                tag
+                                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                  : 'bg-slate-100 text-slate-500 border-slate-200'
+                              }`}
+                            >
+                              {tag || 'Not set'}
+                            </span>
+                          </div>
+                        );
+                      })()}
 
                       {/* Prompt used notes - displayed ONLY for images improved via custom prompt */}
                       {img.promptUsed && (

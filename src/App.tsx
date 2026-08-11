@@ -5,6 +5,7 @@ import { MultiFileUploadModal } from './components/MultiFileUploadModal';
 import { SettingsModal, AppSettings, SettingsUpdate } from './components/SettingsModal';
 import { Product, Job, JobEvent } from './types';
 
+
 export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedProductId, setSelectedProductId] = useState<number | null>(null);
@@ -46,12 +47,12 @@ export default function App() {
   useEffect(() => {
     const source = new EventSource('/api/jobs/stream');
 
-    const applyJob = (job: Job, title?: string) => {
+    // The event carries the whole product because the pipeline adds images as it
+    // runs - names, optimized copies and generated images all arrive mid-job.
+    const applyJob = (job: Job, product?: Product | null) => {
       setProducts((prev) =>
         prev.map((p) =>
-          p.id === job.productId
-            ? { ...p, job, title: title !== undefined ? title : p.title }
-            : p
+          p.id === job.productId ? { ...(product ?? p), job } : p
         )
       );
     };
@@ -68,7 +69,7 @@ export default function App() {
     source.addEventListener('job', (e) => {
       try {
         const event = JSON.parse((e as MessageEvent).data) as JobEvent;
-        applyJob(event.job, event.productTitle);
+        applyJob(event.job, event.product);
       } catch (err) {
         console.error('Bad job event', err);
       }
