@@ -286,8 +286,12 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
           </button>
         </div>
 
-        {/* Modal Body */}
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto flex-1">
+        {/* Modal Body. Split into a scrollable content area and a footer that
+            stays pinned outside the scroll - otherwise a long file list (or a
+            failed upload's error banner) pushes the Retry/Cancel buttons below
+            the fold, taller than the viewport should let this modal get. */}
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
+          <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
 
           {/* Drag and Drop Zone */}
           <div
@@ -413,8 +417,11 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
             </div>
           )}
 
-          {/* Action Footer */}
-          <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
+          </div>
+
+          {/* Action Footer - pinned outside the scroll area so Retry/Cancel
+              are always reachable without scrolling. */}
+          <div className="p-5 pt-3 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0 bg-white">
             <button
               type="button"
               onClick={handleClose}
