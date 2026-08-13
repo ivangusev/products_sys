@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import JSZip from 'jszip';
 import { 
   Sparkles, 
@@ -32,7 +32,8 @@ import {
   Coins,
   AlertCircle,
   RotateCw,
-  X
+  X,
+  ArrowUp
 } from 'lucide-react';
 import {
   Product,
@@ -85,6 +86,13 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     useState<'all' | 'final' | 'raw' | 'ai' | 'web' | 'nasbridge'>('all');
   const [isZipping, setIsZipping] = useState(false);
   const [jobActionError, setJobActionError] = useState<string | null>(null);
+
+  // Scroll-to-top button for this tab's own scroll container (the <main>
+  // below, not the window) - the product page can run long once a product
+  // has many images.
+  const mainRef = useRef<HTMLElement>(null);
+  const [showScrollTop, setShowScrollTop] = useState(false);
+  const scrollToTop = () => mainRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
 
   // Manual, per-image "Improve Image" - unrelated to the enrichment job above.
   const [improveTarget, setImproveTarget] = useState<ProductImage | null>(null);
@@ -390,8 +398,12 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   };
 
   return (
-    <main className="flex-1 bg-slate-50 overflow-y-auto h-full flex flex-col min-w-0">
-      
+    <main
+      ref={mainRef}
+      onScroll={(e) => setShowScrollTop(e.currentTarget.scrollTop > 400)}
+      className="flex-1 bg-slate-50 overflow-y-auto h-full flex flex-col min-w-0 relative"
+    >
+
       {/* Product Top Header Bar */}
       <div className="bg-white border-b border-slate-200 p-4 sm:p-6 shadow-2xs">
         <div className="max-w-6xl mx-auto space-y-4">
@@ -1479,6 +1491,18 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
         )}
 
       </div>
+
+      {/* Scroll-to-top - only worth showing once there's real distance to cover. */}
+      {showScrollTop && (
+        <button
+          onClick={scrollToTop}
+          className="fixed bottom-6 right-6 z-20 w-10 h-10 rounded-full bg-slate-900/90 hover:bg-slate-800 text-white shadow-lg flex items-center justify-center transition-colors backdrop-blur-xs"
+          title="Scroll to top"
+          aria-label="Scroll to top"
+        >
+          <ArrowUp className="w-4 h-4" />
+        </button>
+      )}
 
       {/* Removed: a URL-based "add image" modal that no visible control could open
           and that posted to a route which no longer accepts images by URL.
