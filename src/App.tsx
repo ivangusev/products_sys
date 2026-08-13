@@ -267,9 +267,6 @@ export default function App() {
           onOpenUploadModal={() =>
             setUploadModalState({ isOpen: true, mode: 'add_to_product' })
           }
-          onOpenNewProductModal={() =>
-            setUploadModalState({ isOpen: true, mode: 'create_product' })
-          }
           onRequestDeleteProduct={handleRequestDeleteProduct}
         />
 

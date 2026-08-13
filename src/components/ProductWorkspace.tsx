@@ -6,9 +6,8 @@ import {
   CheckCircle2, 
   Download, 
   Wand2, 
-  Trash2, 
-  Plus, 
-  Layers, 
+  Trash2,
+  Layers,
   Image as ImageIcon, 
   Sliders, 
   Send, 
@@ -50,7 +49,6 @@ interface ProductWorkspaceProps {
   onRunJob: (productId: number) => Promise<string | null>;
   onStopJob: (jobId: number) => Promise<string | null>;
   onOpenUploadModal?: () => void;
-  onOpenNewProductModal?: () => void;
   onRequestDeleteProduct?: (product: Product) => void;
 }
 
@@ -65,7 +63,6 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   onRunJob,
   onStopJob,
   onOpenUploadModal,
-  onOpenNewProductModal,
   onRequestDeleteProduct,
 }) => {
   const [activeTab, setActiveTab] = useState<'images' | 'specs' | 'woocommerce'>('images');
@@ -153,14 +150,6 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                 Upload supplier images to create a product, or pick an existing product from the catalog on the left.
               </p>
             </div>
-
-            <button
-              onClick={() => onOpenNewProductModal?.()}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-colors shadow-xs"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add New Product</span>
-            </button>
           </div>
         </div>
       </main>

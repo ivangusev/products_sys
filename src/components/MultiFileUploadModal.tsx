@@ -204,7 +204,7 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
         setItems([]);
         onClose();
       } else {
-        setErrorMsg('Some images failed to upload. Remove them or retry.');
+        setErrorMsg('Some images failed to upload.');
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'An error occurred while uploading files.');
@@ -403,7 +403,11 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
               ) : (
                 <>
                   <CheckCircle2 className="w-3.5 h-3.5 text-indigo-400" />
-                  {isCreate ? `Upload & Create Product (${items.length})` : `Upload Images (${items.length})`}
+                  {errorMsg
+                    ? 'Retry'
+                    : isCreate
+                    ? `Upload & Create Product (${items.length})`
+                    : `Upload Images (${items.length})`}
                 </>
               )}
             </button>
