@@ -41,6 +41,7 @@ import {
   STAGE_LABELS,
 } from '../types';
 import { ImageImproveModal } from './ImageImproveModal';
+import { ImageLightbox } from './ImageLightbox';
 
 interface ProductWorkspaceProps {
   product: Product | null;
@@ -75,6 +76,9 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
   // Manual, per-image "Improve Image" - unrelated to the enrichment job above.
   const [improveTarget, setImproveTarget] = useState<ProductImage | null>(null);
+
+  // Click-to-enlarge lightbox for the image grid.
+  const [lightboxTarget, setLightboxTarget] = useState<ProductImage | null>(null);
 
   // DEFERRED: state for the colour/size editors on the (disabled) Specs tab.
   const [newColorName, setNewColorName] = useState('');
@@ -229,7 +233,9 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     setIsZipping(true);
     try {
       const zip = new JSZip();
-      const imagesToDownload = onlyFinalSet ? finalSetImages : product.images;
+      // "Download All" still excludes supplier raw images — those are inputs to the
+      // pipeline, not deliverables, so they never belong in an export pack.
+      const imagesToDownload = onlyFinalSet ? finalSetImages : product.images.filter((img) => img.source !== 'raw_supplier');
       const folderName = `product_${product.id}_${onlyFinalSet ? 'FINAL_SET' : 'ALL_IMAGES'}`;
       const folder = zip.folder(folderName);
 
@@ -832,10 +838,10 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                   onClick={() => downloadZipPack(false)}
                   disabled={isZipping}
                   className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-md transition-colors flex items-center gap-1.5"
-                  title="Download ZIP package containing all product images"
+                  title="Download ZIP package containing all product images (excluding supplier raw images)"
                 >
                   <Download className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Download All ({product.images.length})</span>
+                  <span>Download All ({product.images.filter(i => i.source !== 'raw_supplier').length})</span>
                 </button>
               </div>
 
@@ -866,7 +872,9 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                         src={img.url}
                         alt={fileName}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-contain"
+                        onClick={() => setLightboxTarget(img)}
+                        className="w-full h-full object-contain cursor-zoom-in"
+                        title="Click to view full image"
                       />
 
                       {/* Source Origin Badge */}
@@ -1428,6 +1436,13 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
         isOpen={improveTarget !== null}
         onClose={() => setImproveTarget(null)}
         onImprove={handleImproveImage}
+      />
+
+      <ImageLightbox
+        image={lightboxTarget}
+        fileName={lightboxTarget ? getImageFileName(lightboxTarget) : ''}
+        onClose={() => setLightboxTarget(null)}
+        onDownload={downloadSingleImage}
       />
     </main>
   );
