@@ -73,8 +73,33 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
   const [isUploading, setIsUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // The product row created by the first attempt in 'create_product' mode, kept
+  // around so a retry re-targets it instead of creating another one each time.
+  const [createdProductId, setCreatedProductId] = useState<number | null>(null);
 
   if (!isOpen) return null;
+
+  // Undoes a 'create_product' attempt that never finished: deletes the
+  // just-created product so no half-uploaded product is left behind, then
+  // resets local state so the modal is fresh next time it opens.
+  const resetState = () => {
+    setItems([]);
+    setErrorMsg(null);
+    setCreatedProductId(null);
+  };
+
+  const handleClose = async () => {
+    if (isUploading) return;
+    if (mode === 'create_product' && createdProductId) {
+      try {
+        await fetch(`/api/products/${createdProductId}`, { method: 'DELETE' });
+      } catch (err) {
+        console.error('Failed to clean up incomplete product', err);
+      }
+    }
+    resetState();
+    onClose();
+  };
 
   const addFiles = (fileList: FileList) => {
     const filesArray = (Array.from(fileList) as File[]).filter((file) =>
@@ -144,9 +169,10 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
       // A product is created by uploading images. It has no id - and therefore no
       // uploads/<id> folder - until the row exists, so insert the bare product
       // first and upload into it. At this stage a product is nothing but an id,
-      // so the request carries no body.
-      let productId = targetProduct?.id;
-      if (mode === 'create_product') {
+      // so the request carries no body. Reuse the id from a prior attempt on
+      // retry rather than creating a second product.
+      let productId = targetProduct?.id ?? createdProductId ?? undefined;
+      if (mode === 'create_product' && !productId) {
         const res = await fetch('/api/products', { method: 'POST' });
         const data = await res.json();
         if (!data.success || !data.product) {
@@ -155,6 +181,7 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
           return;
         }
         productId = data.product.id;
+        setCreatedProductId(productId!);
       }
 
       if (!productId) {
@@ -167,8 +194,11 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
       let hadError = false;
 
       // Upload every file in parallel; each gets its own XHR + progress bar.
+      // Files already uploaded successfully on a prior attempt are skipped so
+      // retrying doesn't re-upload (and duplicate) them.
       await Promise.all(
         items.map((item, index) => {
+          if (item.status === 'done') return Promise.resolve();
           updateItem(index, { status: 'uploading', progress: 0 });
           return uploadFileWithProgress(productId!, item.file, (pct) =>
             updateItem(index, { progress: pct })
@@ -201,7 +231,7 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
       }
 
       if (!hadError) {
-        setItems([]);
+        resetState();
         onClose();
       } else {
         setErrorMsg('Some images failed to upload.');
@@ -240,7 +270,7 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             disabled={isUploading}
             className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors disabled:opacity-40"
           >
@@ -379,7 +409,7 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
           <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               disabled={isUploading}
               className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors disabled:opacity-50"
             >
