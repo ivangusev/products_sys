@@ -1,7 +1,9 @@
 import { pool } from "./pool.js";
 import { getLatestJobsByProduct, getLatestJobForProduct } from "./jobs.js";
 import {
+  Job,
   Product,
+  ProductSummary,
   ProductImage,
   ProductResearch,
   ImageSource,
@@ -68,11 +70,18 @@ const parseTags = (value: unknown): ImageTag[] => {
   }
 };
 
+/** The two public URLs for a stored file. Derived, never stored. */
+const imageUrl = (productId: number, filename: string) =>
+  `/uploads/${productId}/${encodeURIComponent(filename)}`;
+const imageThumbUrl = (productId: number, filename: string) =>
+  `/thumbs/${productId}/${encodeURIComponent(filename)}`;
+
 const mapImage = (row: ImageRow): ProductImage => ({
   id: row.id,
   productId: row.product_id,
   filename: row.filename,
-  url: `/uploads/${row.product_id}/${encodeURIComponent(row.filename)}`,
+  url: imageUrl(row.product_id, row.filename),
+  thumbUrl: imageThumbUrl(row.product_id, row.filename),
   source: row.source,
   kind: row.kind,
   tags: parseTags(row.tags),
@@ -119,35 +128,166 @@ const mapProduct = (row: ProductRow, images: ProductImage[]): Product => ({
   updatedAt: toIso(row.updated_at),
 });
 
-export async function listProducts(): Promise<Product[]> {
-  const [productRows] = await pool.query<any[]>(
-    `SELECT id, title, title_he, research_json, tokens_used, created_at, updated_at
-       FROM products ORDER BY created_at DESC, id DESC`
-  );
-  if (productRows.length === 0) return [];
+// The cover image is the final-set pick if there is one, else the oldest
+// upload. Written once here because both the list and the single-summary query
+// have to agree with each other - and with summarizeProduct() in the browser,
+// which derives the same row from a product it already holds.
+const COVER_JOIN = `
+  LEFT JOIN product_images cover ON cover.id = (
+    SELECT id FROM product_images pi
+     WHERE pi.product_id = p.id
+     ORDER BY pi.in_final_set DESC, pi.created_at ASC, pi.id ASC
+     LIMIT 1
+  )`;
 
-  // One extra query for every image, stitched in JS - not N+1 per product.
-  const [imageRows] = await pool.query<any[]>(
-    `SELECT ${IMAGE_COLUMNS} FROM product_images ORDER BY created_at ASC, id ASC`
+/**
+ * Only the columns a catalog row draws.
+ *
+ * Notably not the whole image row: prompt_used and user_prompt are TEXT holding
+ * entire generation prompts, and at a thousand products that was megabytes of
+ * JSON to render a thousand 48px thumbnails. The filename is enough - both URLs
+ * are derived from it.
+ */
+const COVER_COLUMNS = `cover.id AS cov_id, cover.filename AS cov_filename`;
+
+interface Counts {
+  total: number;
+  final: number;
+}
+
+const mapSummary = (row: any, counts: Counts, job: Job | null): ProductSummary => ({
+  id: row.id,
+  title: row.title,
+  titleHe: row.title_he,
+  createdAt: toIso(row.created_at),
+  updatedAt: toIso(row.updated_at),
+  job,
+  coverImage:
+    row.cov_id == null
+      ? null
+      : {
+          id: row.cov_id,
+          url: imageUrl(row.id, row.cov_filename),
+          thumbUrl: imageThumbUrl(row.id, row.cov_filename),
+        },
+  imageCount: counts.total,
+  finalSetCount: counts.final,
+});
+
+/**
+ * Per-product image and final-set counts, for the sidebar's "3/8" badge. One
+ * aggregate query - a GROUP BY, not a row per image sent back to the client.
+ *
+ * Scoped to `ids` when a page was asked for, and left unscoped otherwise: for
+ * the whole catalog one sequential pass over idx_product_images_cover beats a
+ * thousand index dives, and for a page of twenty the reverse is true.
+ */
+async function imageCountsByProduct(ids?: number[]): Promise<Map<number, Counts>> {
+  const counts = new Map<number, Counts>();
+  if (ids && ids.length === 0) return counts;
+
+  const [rows] = await pool.query<any[]>(
+    `SELECT product_id, COUNT(*) AS total, COALESCE(SUM(in_final_set), 0) AS final_count
+       FROM product_images
+      ${ids ? "WHERE product_id IN (?)" : ""}
+      GROUP BY product_id`,
+    ids ? [ids] : []
+  );
+  for (const row of rows as any[]) {
+    counts.set(row.product_id, {
+      total: Number(row.total),
+      final: Number(row.final_count),
+    });
+  }
+  return counts;
+}
+
+export interface ListProductsOptions {
+  /** Omit for the whole catalog, which is what the sidebar asks for today. */
+  limit?: number | null;
+  offset?: number | null;
+}
+
+export interface ProductPage {
+  products: ProductSummary[];
+  /** How many products exist in total, not how many came back in `products`. */
+  total: number;
+}
+
+/**
+ * The catalog list: every product, with a cover image and counts but not its
+ * images. A product's full image list is fetched separately, on demand, by
+ * getProduct() when it's actually opened - see GET /api/products/:id.
+ *
+ * Paging is optional and currently unused: a thousand slim rows is around 20KB
+ * over the wire, so the sidebar loads the lot and searches it locally, which is
+ * instant in a way a round trip per keystroke is not. The parameter exists so
+ * that a catalog which outgrows that can start paging without a server change.
+ */
+export async function listProducts(opts: ListProductsOptions = {}): Promise<ProductPage> {
+  const limit = opts.limit ?? null;
+  const offset = opts.offset ?? 0;
+
+  const [rows] = await pool.query<any[]>(
+    `SELECT p.id, p.title, p.title_he, p.created_at, p.updated_at, ${COVER_COLUMNS}
+       FROM products p ${COVER_JOIN}
+      ORDER BY p.created_at DESC, p.id DESC
+      ${limit === null ? "" : "LIMIT ? OFFSET ?"}`,
+    limit === null ? [] : [limit, offset]
   );
 
-  const imagesByProduct = new Map<number, ProductImage[]>();
-  for (const row of imageRows as ImageRow[]) {
-    const list = imagesByProduct.get(row.product_id);
-    if (list) {
-      list.push(mapImage(row));
-    } else {
-      imagesByProduct.set(row.product_id, [mapImage(row)]);
-    }
+  if (rows.length === 0) {
+    return { products: [], total: limit === null ? 0 : await countProducts() };
   }
 
-  // Same trick for the latest job, so the UI has job state on first load.
-  const jobsByProduct = await getLatestJobsByProduct();
+  const ids = rows.map((row) => row.id as number);
+  const [countsByProduct, jobsByProduct] = await Promise.all([
+    imageCountsByProduct(limit === null ? undefined : ids),
+    getLatestJobsByProduct(limit === null ? undefined : ids),
+  ]);
 
-  return (productRows as ProductRow[]).map((row) => ({
-    ...mapProduct(row, imagesByProduct.get(row.id) || []),
-    job: jobsByProduct.get(row.id) || null,
-  }));
+  return {
+    products: rows.map((row) =>
+      mapSummary(
+        row,
+        countsByProduct.get(row.id) ?? { total: 0, final: 0 },
+        jobsByProduct.get(row.id) || null
+      )
+    ),
+    // Only worth a second query when the caller cannot count the rows itself.
+    total: limit === null ? rows.length : await countProducts(),
+  };
+}
+
+async function countProducts(): Promise<number> {
+  const [rows] = await pool.query<any[]>("SELECT COUNT(*) AS c FROM products");
+  return Number(rows[0].c);
+}
+
+/**
+ * One catalog row. This is what a job event carries to every connected browser,
+ * so it exists to keep getProduct() - and every image row with it - off that
+ * path entirely.
+ */
+export async function getProductSummary(id: number): Promise<ProductSummary | null> {
+  const [rows] = await pool.query<any[]>(
+    `SELECT p.id, p.title, p.title_he, p.created_at, p.updated_at,
+            (SELECT COUNT(*) FROM product_images pi WHERE pi.product_id = p.id) AS total,
+            (SELECT COALESCE(SUM(pi.in_final_set), 0) FROM product_images pi
+              WHERE pi.product_id = p.id) AS final_count,
+            ${COVER_COLUMNS}
+       FROM products p ${COVER_JOIN}
+      WHERE p.id = ?`,
+    [id]
+  );
+  if (rows.length === 0) return null;
+
+  const row = rows[0];
+  return mapSummary(
+    row,
+    { total: Number(row.total), final: Number(row.final_count) },
+    await getLatestJobForProduct(id)
+  );
 }
 
 export async function getProduct(id: number): Promise<Product | null> {

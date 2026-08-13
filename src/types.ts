@@ -70,6 +70,9 @@ export interface ProductImage {
   filename: string;
   /** Derived server-side from productId + filename. */
   url: string;
+  /** A cached 96px square crop of the same image, built on demand. For list
+   *  views only - anything the user actually looks at should use `url`. */
+  thumbUrl: string;
   source: ImageSource;
   inFinalSet: boolean;
   createdAt: string;
@@ -183,18 +186,25 @@ export const isJobActive = (job?: Job | null): boolean =>
 /**
  * Pushed over SSE whenever a job changes state or advances a stage.
  *
- * Carries the whole product rather than just the title: the pipeline now adds
- * images as it goes, so the browser needs the new rows too, and `publish()`
- * already had to load the product to build this event. Null only if the product
- * was deleted mid-run.
+ * Carries more than the job because the pipeline adds images as it goes, so the
+ * browser needs the new rows too - but in two tiers, because a run emits one of
+ * these on every stage tick and it goes to every connected client:
+ *
+ *  - `summary` is the catalog row, and always present. Small.
+ *  - `product` is the full detail, every image included, and is sent only to a
+ *    client that asked to watch this particular product (see `?watch=` on
+ *    /api/jobs/stream). Nobody else has anywhere to display it.
  */
 export interface JobEvent {
   jobId: number;
   productId: number;
   status: JobStatus;
   error: string | null;
-  product: Product | null;
   job: Job;
+  /** Null when the product has been deleted out from under a running job. */
+  summary: ProductSummary | null;
+  /** Present only for the product this client is watching. */
+  product?: Product;
 }
 
 /** What the research stage established about the product. Stored as one JSON column. */
@@ -238,6 +248,41 @@ export interface Product {
   status?: ProductStatus;
   nasbridgeData?: NasBridgeData;
   wooSync?: WooSyncStatus;
+}
+
+/**
+ * What the sidebar's product catalog needs - everything about a product except
+ * its full image list, so listing 1000 products doesn't mean loading (and
+ * re-loading, on every SSE reconnect) every image row for every one of them.
+ * The full `Product`, images included, is fetched separately per-product only
+ * once it is actually opened - see `getProduct` / `GET /api/products/:id`.
+ */
+export interface ProductSummary {
+  id: number;
+  title: string;
+  titleHe: string;
+  createdAt: string;
+  updatedAt: string;
+  job?: Job | null;
+  /** The final-set pick if there is one, else the oldest upload. Null for a
+   *  product with no images yet. */
+  coverImage: CoverImage | null;
+  imageCount: number;
+  finalSetCount: number;
+}
+
+/**
+ * Just enough of an image to draw a catalog row.
+ *
+ * Deliberately not a ProductImage: that carries the generation prompt, the
+ * user's improve instruction, provenance URL, dimensions and cost - none of
+ * which is on screen in a 48px thumbnail, and all of which was being sent a
+ * thousand times over on every catalog load.
+ */
+export interface CoverImage {
+  id: number;
+  url: string;
+  thumbUrl: string;
 }
 
 export interface WooCommerceConfig {

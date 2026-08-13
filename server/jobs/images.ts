@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import sharp from "sharp";
 import { getProductUploadDir, reserveFilename } from "../uploads.js";
+import { removeThumbnail } from "../thumbnails.js";
 
 // Deterministic image work: squaring, resizing, sharpening, encoding, and the
 // safe handling of bytes downloaded from the open web.
@@ -95,6 +96,9 @@ export async function removeImageFile(productId: number, filename: string): Prom
   } catch {
     /* already gone - nothing to undo */
   }
+  // Filenames are never reused, so a leftover thumbnail would just be an orphan
+  // taking up space - but the sidebar could also still be pointing at it.
+  await removeThumbnail(productId, filename);
 }
 
 /**

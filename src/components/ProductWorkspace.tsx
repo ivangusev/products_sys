@@ -30,6 +30,8 @@ import {
   Upload,
   Clock,
   Coins,
+  AlertCircle,
+  RotateCw,
   X
 } from 'lucide-react';
 import {
@@ -45,6 +47,13 @@ import { ImageLightbox } from './ImageLightbox';
 
 interface ProductWorkspaceProps {
   product: Product | null;
+  /** True while the full product (all images) is being fetched for a
+   *  selection that isn't loaded yet - distinct from `product` being null
+   *  because nothing is selected at all. */
+  isLoadingProduct?: boolean;
+  /** Why the selected product could not be loaded, if it couldn't. */
+  productLoadError?: string | null;
+  onRetryLoadProduct?: () => void;
   onUpdateProduct: (updated: Product) => void;
   /** Replaces a product with the copy the server returned. */
   onApplyProduct: (product: Product) => void;
@@ -61,6 +70,9 @@ const DEFERRED_TITLE = 'Not available yet - this data is not stored in the datab
 
 export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   product,
+  isLoadingProduct,
+  productLoadError,
+  onRetryLoadProduct,
   onUpdateProduct,
   onApplyProduct,
   onRunJob,
@@ -142,6 +154,48 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   };
 
   if (!product) {
+    // A product is selected (by URL or sidebar click) and its detail hasn't
+    // arrived yet - distinct from nothing being selected at all, so this
+    // doesn't flash the "Add a New Product" empty state on every navigation.
+    if (isLoadingProduct) {
+      return (
+        <main className="flex-1 bg-slate-50 flex items-center justify-center p-8">
+          <Loader2 className="w-6 h-6 text-indigo-400 animate-spin" />
+        </main>
+      );
+    }
+
+    // The load failed. Saying so beats the "Add a New Product" empty state,
+    // which would read as "this product is gone" for what is usually a
+    // temporary server or network problem.
+    if (productLoadError) {
+      return (
+        <main className="flex-1 bg-slate-50 flex items-center justify-center p-8">
+          <div className="max-w-md w-full text-center">
+            <div className="bg-white border border-red-200 rounded-3xl p-10 space-y-5 shadow-2xs">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-red-50 border border-red-100 flex items-center justify-center">
+                <AlertCircle className="w-8 h-8 text-red-500 stroke-[1.5]" />
+              </div>
+
+              <div className="space-y-1.5">
+                <h3 className="text-lg font-bold text-slate-800">Could not open this product</h3>
+                <p className="text-sm text-slate-500">{productLoadError}</p>
+              </div>
+
+              {onRetryLoadProduct && (
+                <button
+                  onClick={onRetryLoadProduct}
+                  className="mx-auto px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 shadow-2xs"
+                >
+                  <RotateCw className="w-3.5 h-3.5" /> Try again
+                </button>
+              )}
+            </div>
+          </div>
+        </main>
+      );
+    }
+
     return (
       <main className="flex-1 bg-slate-50 flex items-center justify-center p-8">
         <div className="max-w-md w-full text-center">

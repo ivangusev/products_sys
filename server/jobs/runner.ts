@@ -12,7 +12,7 @@ import {
   cancelIfQueued,
   reapInterruptedJobs,
 } from "../../db/jobs.js";
-import { getProduct } from "../../db/products.js";
+import { getProduct, getProductSummary } from "../../db/products.js";
 import {
   getOpenAiKey,
   getOpenAiModel,
@@ -22,7 +22,7 @@ import {
 import { OpenAiError } from "./openai.js";
 import { ImageError } from "./images.js";
 import { runPipeline, CancelledError, PipelineContext } from "./pipeline/index.js";
-import { jobEvents } from "./events.js";
+import { publishJobEvent } from "../events.js";
 import { Job, JobStage } from "../../src/types.js";
 
 /**
@@ -50,21 +50,27 @@ export function configureRunner(opts: { uploadsRoot: string }) {
 }
 
 /**
- * Broadcasts a job change, carrying the whole product.
+ * Broadcasts a job change.
  *
- * The pipeline adds images as it goes, so the browser needs more than the title -
- * and the product had to be loaded here anyway to build the event.
+ * Carries the catalog row, which every connected browser can use, and not the
+ * full product: this fires on every stage tick of every concurrent run, and a
+ * product's image rows - generation prompts included - are a hundred times the
+ * size of the row a sidebar draws. The full detail is loaded lazily by the SSE
+ * route, only for a client that has this product open.
  */
 async function publish(job: Job) {
-  const product = await getProduct(job.productId);
-  jobEvents.emitChange({
-    jobId: job.id,
-    productId: job.productId,
-    status: job.status,
-    error: job.error,
-    product,
-    job,
-  });
+  const summary = await getProductSummary(job.productId);
+  publishJobEvent(
+    {
+      jobId: job.id,
+      productId: job.productId,
+      status: job.status,
+      error: job.error,
+      summary,
+      job,
+    },
+    () => getProduct(job.productId)
+  );
 }
 
 export class JobConflictError extends Error {}

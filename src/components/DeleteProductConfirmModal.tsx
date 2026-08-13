@@ -1,9 +1,11 @@
 import React from 'react';
 import { AlertTriangle, Loader2, Trash2, X } from 'lucide-react';
-import { Product } from '../types';
 
 interface DeleteProductConfirmModalProps {
-  product: Product | null;
+  /** Only id/title are shown here, so this accepts either a full Product
+   *  (deleting from the open workspace) or a lightweight ProductSummary
+   *  (deleting from the sidebar row). */
+  product: { id: number; title: string } | null;
   isDeleting: boolean;
   error: string | null;
   onConfirm: () => void;

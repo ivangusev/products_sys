@@ -55,11 +55,19 @@ export async function getJob(id: number): Promise<Job | null> {
   return rows.length > 0 ? mapJob(rows[0] as JobRow) : null;
 }
 
-/** The most recent job for each of the given products, keyed by product id. */
-export async function getLatestJobsByProduct(): Promise<Map<number, Job>> {
+/**
+ * The most recent job for each product, keyed by product id. Scoped to `ids`
+ * when the caller only wants a page of the catalog; unscoped for all of it.
+ */
+export async function getLatestJobsByProduct(ids?: number[]): Promise<Map<number, Job>> {
+  if (ids && ids.length === 0) return new Map();
+
   const [rows] = await pool.query<any[]>(
     `SELECT ${SELECT_COLS} FROM jobs
-      WHERE id IN (SELECT MAX(id) FROM jobs GROUP BY product_id)`
+      WHERE id IN (
+        SELECT MAX(id) FROM jobs ${ids ? "WHERE product_id IN (?)" : ""} GROUP BY product_id
+      )`,
+    ids ? [ids] : []
   );
   const map = new Map<number, Job>();
   for (const row of rows as JobRow[]) {

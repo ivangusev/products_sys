@@ -32,7 +32,7 @@ import {
   stopJob,
   JobConflictError,
 } from "./server/jobs/runner.js";
-import { jobEvents } from "./server/jobs/events.js";
+import { streamEvents, publishProductDeleted } from "./server/events.js";
 // Uploads live here rather than in this file because the enrichment pipeline
 // writes files too, and every writer needs the same atomic never-overwrite rule.
 import {
@@ -50,10 +50,23 @@ import {
   readImageFile,
   removeImageFile,
 } from "./server/jobs/images.js";
+import { getThumbnail, removeThumbnail } from "./server/thumbnails.js";
 
 const parseId = (value: string): number | null => {
   const id = Number(value);
   return Number.isInteger(id) && id > 0 ? id : null;
+};
+
+/**
+ * An optional non-negative integer query parameter. Distinguishes "absent"
+ * (null - use the default) from "present but nonsense" (INVALID - a 400), which
+ * a bare null cannot.
+ */
+const INVALID = Symbol("invalid");
+const parseCount = (value: unknown, min: number): number | null | typeof INVALID => {
+  if (value === undefined) return null;
+  const n = Number(value);
+  return Number.isInteger(n) && n >= min ? n : INVALID;
 };
 
 const uploadStorage = multer.diskStorage({
@@ -113,10 +126,46 @@ async function startServer() {
   // Serve uploaded product images (uploads/<productId>/<filename>)
   app.use("/uploads", express.static(UPLOADS_ROOT));
 
-  // 1. List products
-  app.get("/api/products", async (_req, res) => {
+  // Cached 96px crops for the catalog sidebar - see server/thumbnails.ts for why
+  // these are built on demand rather than at upload time.
+  app.get("/thumbs/:id/:filename", async (req, res) => {
+    const id = parseId(req.params.id);
+    // basename() is the traversal guard: the filename segment comes straight
+    // off the URL, and this is the only thing standing between it and a path
+    // join. Express has already decoded any %2e%2e by the time we see it.
+    const filename = path.basename(req.params.filename);
+    if (!id || !filename || filename.startsWith(".")) {
+      return res.status(400).end();
+    }
+
     try {
-      res.json({ success: true, products: await listProducts() });
+      const thumb = await getThumbnail(id, filename);
+      if (!thumb) return res.status(404).end();
+
+      // Safe to cache hard: a filename under uploads/ always refers to the same
+      // bytes - nothing ever overwrites a file in place.
+      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      res.type("image/webp").sendFile(thumb);
+    } catch (err: any) {
+      console.error("Failed to serve thumbnail:", err);
+      res.status(500).end();
+    }
+  });
+
+  // 1. List products. Unpaged by default - see listProducts() for why the whole
+  // catalog is a reasonable response, and why limit/offset exists anyway.
+  app.get("/api/products", async (req, res) => {
+    const limit = parseCount(req.query.limit, 1);
+    const offset = parseCount(req.query.offset, 0);
+    if (limit === INVALID || offset === INVALID) {
+      return res
+        .status(400)
+        .json({ success: false, error: "limit and offset must be non-negative integers" });
+    }
+
+    try {
+      const page = await listProducts({ limit, offset });
+      res.json({ success: true, products: page.products, total: page.total });
     } catch (err: any) {
       console.error("Failed to list products:", err);
       res.status(500).json({ success: false, error: "Failed to load products" });
@@ -236,6 +285,7 @@ async function startServer() {
       await fs.promises
         .rm(path.join(UPLOADS_ROOT, String(id), image.filename), { force: true })
         .catch((fsErr) => console.error("Failed to remove image file:", fsErr));
+      await removeThumbnail(id, image.filename);
 
       res.json({ success: true, product: await getProduct(id) });
     } catch (err: any) {
@@ -283,6 +333,12 @@ async function startServer() {
   // Live job status. One-directional server -> client, so SSE rather than a
   // websocket; EventSource also reconnects on its own.
   app.get("/api/jobs/stream", async (req, res) => {
+    // Which product this client currently has open, if any. Job events for it
+    // carry the full image list; every other event carries only the catalog
+    // row. The browser re-opens the stream when the user navigates, which is
+    // the only way an EventSource can change what it asked for.
+    const watch = req.query.watch === undefined ? null : parseId(String(req.query.watch));
+
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
@@ -302,7 +358,30 @@ async function startServer() {
       console.error("Failed to send job snapshot:", err);
     }
 
-    const unsubscribe = jobEvents.onChange((event) => send("job", event));
+    // Each event keeps its own SSE event name, so the browser can attach one
+    // listener per kind instead of switching on a field.
+    //
+    // Chained rather than fired directly: building the payload for the watched
+    // product awaits a read, and without this a later event could be written
+    // ahead of an earlier one. The browser merges by timestamp and would cope,
+    // but a stream that reorders itself is not worth debugging later.
+    let queue = Promise.resolve();
+    const unsubscribe = streamEvents.onEvent((event) => {
+      queue = queue
+        .then(async () => {
+          if (event.type === "product_deleted") {
+            return send("product_deleted", { productId: event.productId });
+          }
+          // The full product goes only to the client that has it open; everyone
+          // else gets the catalog row already in the event.
+          if (watch !== null && event.event.productId === watch) {
+            const product = await event.loadFull();
+            return send("job", product ? { ...event.event, product } : event.event);
+          }
+          send("job", event.event);
+        })
+        .catch((err) => console.error("Failed to write SSE event:", err));
+    });
 
     // Keeps intermediaries from dropping an idle connection.
     const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), 25000);
@@ -371,6 +450,10 @@ async function startServer() {
       }
 
       await deleteProduct(id);
+      // Announced as soon as the row is gone, ahead of the folder cleanup below:
+      // every other open tab is still showing a product that no longer exists,
+      // and nothing else would ever tell them.
+      publishProductDeleted(id);
 
       // Row (and its images/jobs, via ON DELETE CASCADE) is gone; a missing
       // folder is the desired end state either way.
