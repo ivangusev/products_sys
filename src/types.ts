@@ -88,6 +88,11 @@ export interface ProductImage {
   height: number | null;
   /** The generation prompt, kept so prompts can be tuned against results. */
   promptUsed: string | null;
+  /** The user's free-text instruction from the "Improve Image" button, if
+   *  they've ever used it on this image. Null otherwise - kept separate from
+   *  promptUsed so a prompt note only shows up on images someone deliberately
+   *  improved, not every image the automatic pipeline touched. */
+  userPrompt: string | null;
 
   // DEFERRED: no column yet
   qualityScore?: number;

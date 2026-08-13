@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, Sparkles, Wand2, Loader2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { X, Sparkles, Wand2, Loader2, Info } from 'lucide-react';
 import { ProductImage } from '../types';
 
 interface ImageImproveModalProps {
@@ -7,7 +7,7 @@ interface ImageImproveModalProps {
   productTitle: string;
   isOpen: boolean;
   onClose: () => void;
-  onImprove: (imageId: string, prompt: string) => Promise<void>;
+  onImprove: (imageId: number, prompt: string) => Promise<void>;
 }
 
 export const ImageImproveModal: React.FC<ImageImproveModalProps> = ({
@@ -19,6 +19,14 @@ export const ImageImproveModal: React.FC<ImageImproveModalProps> = ({
 }) => {
   const [prompt, setPrompt] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Fresh form every time a different image is opened, rather than leaking
+  // the previous image's prompt or error into this one.
+  useEffect(() => {
+    setPrompt('');
+    setErrorMsg(null);
+  }, [image?.id]);
 
   if (!isOpen || !image) return null;
 
@@ -27,11 +35,13 @@ export const ImageImproveModal: React.FC<ImageImproveModalProps> = ({
     if (!prompt.trim()) return;
 
     setIsSubmitting(true);
+    setErrorMsg(null);
     try {
       await onImprove(image.id, prompt);
+      setPrompt('');
       onClose();
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to improve image.');
     } finally {
       setIsSubmitting(false);
     }
@@ -52,13 +62,14 @@ export const ImageImproveModal: React.FC<ImageImproveModalProps> = ({
                 Improve Image
               </h3>
               <p className="text-xs text-slate-300">
-                Enhance photo background & studio lighting
+                Edit this image with your own AI instruction
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors"
+            disabled={isSubmitting}
+            className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors disabled:opacity-40"
           >
             <X className="w-5 h-5" />
           </button>
@@ -66,7 +77,7 @@ export const ImageImproveModal: React.FC<ImageImproveModalProps> = ({
 
         {/* Modal Body */}
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          
+
           {/* Big Image Preview - No captions */}
           <div className="relative w-full bg-slate-950 rounded-xl overflow-hidden border border-slate-200/80 shadow-inner flex items-center justify-center min-h-[260px] max-h-[380px] p-2">
             <img
@@ -80,24 +91,38 @@ export const ImageImproveModal: React.FC<ImageImproveModalProps> = ({
           {/* Prompt Text Area Input */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Generation Prompt
+              Your Instruction
             </label>
             <textarea
               rows={3}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Enter instructions for AI enhancement (e.g., 'Place product in a bright sunlit Scandinavian interior with soft natural background shadows')..."
-              className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all resize-none"
+              placeholder="Tell the AI what to change (e.g., 'Place product in a bright sunlit Scandinavian interior with soft natural background shadows')..."
+              disabled={isSubmitting}
+              className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all resize-none disabled:opacity-60"
               required
             />
+            <p className="mt-1 text-[11px] text-slate-400">
+              This replaces the current image with the AI's edited version and saves your
+              instruction alongside it.
+            </p>
           </div>
+
+          {/* Error Banner */}
+          {errorMsg && (
+            <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl flex items-start gap-2">
+              <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
 
           {/* Footer Actions */}
           <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors"
+              disabled={isSubmitting}
+              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors disabled:opacity-50"
             >
               Cancel
             </button>

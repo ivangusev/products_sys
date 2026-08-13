@@ -389,7 +389,11 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
             <button
               type="submit"
               disabled={isUploading || items.length === 0}
-              className="px-5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl transition-colors shadow-xs flex items-center gap-2"
+              className={`px-5 py-2 text-xs font-semibold text-white rounded-xl transition-colors shadow-xs flex items-center gap-2 disabled:opacity-50 ${
+                items.length > 0 && !isUploading
+                  ? 'bg-indigo-600 hover:bg-indigo-700 animate-glow-pulse'
+                  : 'bg-slate-900 hover:bg-slate-800'
+              }`}
             >
               {isUploading ? (
                 <>

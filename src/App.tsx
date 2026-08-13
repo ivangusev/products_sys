@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { ProductSidebar } from './components/ProductSidebar';
 import { ProductWorkspace } from './components/ProductWorkspace';
 import { MultiFileUploadModal } from './components/MultiFileUploadModal';
+import { DeleteProductConfirmModal } from './components/DeleteProductConfirmModal';
 import { SettingsModal, AppSettings, SettingsUpdate } from './components/SettingsModal';
 import { Product, Job, JobEvent } from './types';
 
@@ -21,7 +22,8 @@ export default function App() {
   });
 
   // Modal Visibility States
-  // DEFERRED: ImageImproveModal is unmounted - /images/:id/improve returns 501.
+  // ImageImproveModal is mounted inside ProductWorkspace itself, not here - it
+  // only ever needs the currently selected product.
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
 
   // Multi-File Upload Modal State
@@ -32,6 +34,12 @@ export default function App() {
     isOpen: false,
     mode: 'create_product',
   });
+
+  // Delete confirmation. One shared piece of state so the workspace's header
+  // button and the sidebar's per-row trash icon open the exact same modal.
+  const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+  const [isDeletingProduct, setIsDeletingProduct] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Initial Data Fetching
   // DEFERRED: WooCommerce config is no longer fetched - it is not stored yet.
@@ -107,10 +115,10 @@ export default function App() {
       const res = await fetch('/api/products');
       const data = await res.json();
       if (data.success && Array.isArray(data.products)) {
+        // Deliberately no auto-select here - the app opens on the "Add New
+        // Product" empty state rather than jumping into whatever product
+        // happens to be first.
         setProducts(data.products);
-        if (data.products.length > 0 && !selectedProductId) {
-          setSelectedProductId(data.products[0].id);
-        }
       }
     } catch (err) {
       console.error('Failed to fetch products', err);
@@ -181,6 +189,44 @@ export default function App() {
     }
   };
 
+  const handleRequestDeleteProduct = (product: Product) => {
+    setDeleteError(null);
+    setDeleteTarget(product);
+  };
+
+  const handleCancelDeleteProduct = () => {
+    if (isDeletingProduct) return; // Ignore backdrop/close clicks mid-delete.
+    setDeleteTarget(null);
+    setDeleteError(null);
+  };
+
+  const handleConfirmDeleteProduct = async () => {
+    if (!deleteTarget) return;
+    setIsDeletingProduct(true);
+    setDeleteError(null);
+
+    try {
+      const res = await fetch(`/api/products/${deleteTarget.id}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!data.success) {
+        setDeleteError(data.error || 'Failed to delete product.');
+        return;
+      }
+
+      const remaining = products.filter((p) => p.id !== deleteTarget.id);
+      setProducts(remaining);
+      setSelectedProductId((prev) =>
+        prev === deleteTarget.id ? (remaining[0]?.id ?? null) : prev
+      );
+      setDeleteTarget(null);
+    } catch (err) {
+      console.error('Failed to delete product', err);
+      setDeleteError('Could not reach the server.');
+    } finally {
+      setIsDeletingProduct(false);
+    }
+  };
+
   // Upload Complete Callback from MultiFileUploadModal
   const handleUploadSuccess = (product: Product) => {
     if (uploadModalState.mode === 'create_product') {
@@ -206,10 +252,11 @@ export default function App() {
             setUploadModalState({ isOpen: true, mode: 'create_product' })
           }
           onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
+          onRequestDeleteProduct={handleRequestDeleteProduct}
         />
 
         {/* Central Workspace Detail View */}
-        {/* DEFERRED: the AI pipeline / WooCommerce / delete callbacks are gone -
+        {/* DEFERRED: the AI pipeline / WooCommerce callbacks are gone -
             those routes return 501 and their buttons render disabled. */}
         <ProductWorkspace
           product={selectedProduct}
@@ -220,6 +267,10 @@ export default function App() {
           onOpenUploadModal={() =>
             setUploadModalState({ isOpen: true, mode: 'add_to_product' })
           }
+          onOpenNewProductModal={() =>
+            setUploadModalState({ isOpen: true, mode: 'create_product' })
+          }
+          onRequestDeleteProduct={handleRequestDeleteProduct}
         />
 
       </div>
@@ -231,6 +282,14 @@ export default function App() {
         mode={uploadModalState.mode}
         targetProduct={selectedProduct}
         onUploadSuccess={handleUploadSuccess}
+      />
+
+      <DeleteProductConfirmModal
+        product={deleteTarget}
+        isDeleting={isDeletingProduct}
+        error={deleteError}
+        onConfirm={handleConfirmDeleteProduct}
+        onCancel={handleCancelDeleteProduct}
       />
 
       <SettingsModal

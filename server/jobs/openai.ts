@@ -566,6 +566,58 @@ export async function enhanceImage(opts: {
 }
 
 // ---------------------------------------------------------------------------
+// Manual per-image "Improve Image"
+//
+// Triggered by the button on an image card, not by the enrichment run. The
+// user types an arbitrary instruction ("make the background pure white",
+// "remove the price sticker") and it is sent as-is - there is no house prompt
+// to follow, unlike enhanceImage or generateMarketingImage above.
+// ---------------------------------------------------------------------------
+
+/**
+ * Edits one existing image using a user-supplied instruction, via gpt-image-2.
+ * Same "edit" mechanics as enhanceImage, but the prompt comes from the person
+ * looking at the image rather than being fixed by the pipeline.
+ */
+export async function improveImageWithPrompt(opts: {
+  apiKey: string;
+  model: string;
+  imageModel: string;
+  imageDataUrl: string;
+  prompt: string;
+  signal: AbortSignal;
+}): Promise<{ bytes: Buffer; prompt: string }> {
+  const body = await transport(
+    {
+      model: opts.model,
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: opts.prompt },
+            { type: "input_image", image_url: opts.imageDataUrl, detail: "high" },
+          ],
+        },
+      ],
+      tools: [
+        {
+          type: "image_generation",
+          model: opts.imageModel,
+          // Force editing the supplied photo rather than inventing a fresh one -
+          // the whole point is to change THIS image, not replace it.
+          action: "edit",
+          size: "1024x1024",
+          quality: "high",
+        },
+      ],
+    },
+    { apiKey: opts.apiKey, signal: opts.signal }
+  );
+
+  return { bytes: readGeneratedImage(body), prompt: opts.prompt };
+}
+
+// ---------------------------------------------------------------------------
 // Stage 5 - generation
 // ---------------------------------------------------------------------------
 

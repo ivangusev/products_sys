@@ -1,1 +1,28 @@
 @import "tailwindcss";
+
+/* Tailwind's preflight sets button cursor to the browser default rather than
+   pointer. Every clickable button in this app should read as clickable. */
+@layer base {
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+/* Attention-grabbing CTA glow: a soft ring radiates outward and fades, while
+   the button itself stays fully solid/legible (unlike animate-pulse, which
+   dims opacity and reads as "loading" rather than "click me"). */
+@keyframes glow-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(79, 70, 229, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 10px rgba(79, 70, 229, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(79, 70, 229, 0);
+  }
+}
+
+.animate-glow-pulse {
+  animation: glow-pulse 1.8s ease-out infinite;
+}

@@ -14,7 +14,7 @@ import {
 // Every column the two selects need, in one place - the list is now long enough
 // that keeping the product and list queries in sync by hand invites drift.
 const IMAGE_COLUMNS = `id, product_id, filename, source, kind, tags, derived_from_id,
-                       origin_url, alt_he, width, height, prompt_used,
+                       origin_url, alt_he, width, height, prompt_used, user_prompt,
                        in_final_set, created_at, updated_at`;
 
 interface ProductRow {
@@ -39,6 +39,7 @@ interface ImageRow {
   width: number | null;
   height: number | null;
   prompt_used: string | null;
+  user_prompt: string | null;
   in_final_set: number;
   created_at: string;
   updated_at: string;
@@ -78,6 +79,7 @@ const mapImage = (row: ImageRow): ProductImage => ({
   width: row.width,
   height: row.height,
   promptUsed: row.prompt_used,
+  userPrompt: row.user_prompt,
   inFinalSet: Boolean(row.in_final_set),
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
@@ -277,6 +279,60 @@ export async function deleteImage(productId: number, imageId: number): Promise<b
     [imageId, productId]
   );
   if (result.affectedRows > 0) await touchProduct(productId);
+  return result.affectedRows > 0;
+}
+
+/** What a manual "Improve Image" edit changes on the image row. */
+export interface ImageImprovementUpdate {
+  filename: string;
+  width: number;
+  height: number;
+  /** Always overwrites - re-improving an image replaces the previous
+   *  instruction, it never accumulates a history of prompts. */
+  userPrompt: string;
+  /** Set only when the previous source no longer describes the image (e.g. an
+   *  untouched raw upload has now been AI-edited). Undefined/null leaves the
+   *  existing source alone. */
+  source?: ImageSource | null;
+}
+
+/**
+ * Overwrites an existing image row after a manual "Improve Image" edit: new
+ * file, new dimensions, and the prompt that produced them replace whatever
+ * was there before - the row keeps its id, so it stays in place in the grid
+ * and in the final set rather than appearing as a new duplicate.
+ */
+export async function applyImageImprovement(
+  productId: number,
+  imageId: number,
+  update: ImageImprovementUpdate
+): Promise<boolean> {
+  const [result] = await pool.query<any>(
+    `UPDATE product_images
+        SET filename = ?, width = ?, height = ?, user_prompt = ?,
+            source = COALESCE(?, source), updated_at = CURRENT_TIMESTAMP(3)
+      WHERE id = ? AND product_id = ?`,
+    [
+      update.filename,
+      update.width,
+      update.height,
+      update.userPrompt,
+      update.source ?? null,
+      imageId,
+      productId,
+    ]
+  );
+  if (result.affectedRows > 0) await touchProduct(productId);
+  return result.affectedRows > 0;
+}
+
+/**
+ * Deletes the product row. product_images and jobs both have
+ * ON DELETE CASCADE on product_id, so their rows go with it - the caller only
+ * needs to clean up the uploads folder on disk afterwards.
+ */
+export async function deleteProduct(id: number): Promise<boolean> {
+  const [result] = await pool.query<any>("DELETE FROM products WHERE id = ?", [id]);
   return result.affectedRows > 0;
 }
 

@@ -39,6 +39,7 @@ import {
   KIND_LABELS,
   STAGE_LABELS,
 } from '../types';
+import { ImageImproveModal } from './ImageImproveModal';
 
 interface ProductWorkspaceProps {
   product: Product | null;
@@ -49,6 +50,8 @@ interface ProductWorkspaceProps {
   onRunJob: (productId: number) => Promise<string | null>;
   onStopJob: (jobId: number) => Promise<string | null>;
   onOpenUploadModal?: () => void;
+  onOpenNewProductModal?: () => void;
+  onRequestDeleteProduct?: (product: Product) => void;
 }
 
 // DEFERRED: everything the database does not store yet is disabled rather than
@@ -62,12 +65,17 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   onRunJob,
   onStopJob,
   onOpenUploadModal,
+  onOpenNewProductModal,
+  onRequestDeleteProduct,
 }) => {
   const [activeTab, setActiveTab] = useState<'images' | 'specs' | 'woocommerce'>('images');
   const [imageFilter, setImageFilter] =
     useState<'all' | 'final' | 'raw' | 'ai' | 'web' | 'nasbridge'>('all');
   const [isZipping, setIsZipping] = useState(false);
   const [jobActionError, setJobActionError] = useState<string | null>(null);
+
+  // Manual, per-image "Improve Image" - unrelated to the enrichment job above.
+  const [improveTarget, setImproveTarget] = useState<ProductImage | null>(null);
 
   // DEFERRED: state for the colour/size editors on the (disabled) Specs tab.
   const [newColorName, setNewColorName] = useState('');
@@ -111,17 +119,49 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   const handleAddSize = noop;
   const handleRemoveSize = (_sz: string) => {};
   const handleDimensionChange = (_key: string, _value: number) => {};
-  const onOpenImproveModal = (_img: ProductImage) => {};
+  const onOpenImproveModal = (img: ProductImage) => setImproveTarget(img);
+
+  // Sends the image + the user's own prompt to the LLM to edit it. Distinct
+  // from the "identify & enhance by GPT" pipeline above - this only ever
+  // touches the one image the user picked, using their own instruction.
+  const handleImproveImage = async (imageId: number, prompt: string) => {
+    if (!product) return;
+    const res = await fetch(`/api/products/${product.id}/images/${imageId}/improve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt }),
+    });
+    const data = await res.json();
+    if (!data.success || !data.product) {
+      throw new Error(data.error || 'Failed to improve image.');
+    }
+    onApplyProduct(data.product);
+  };
 
   if (!product) {
     return (
-      <main className="flex-1 bg-slate-50 flex items-center justify-center p-8 text-center text-slate-400">
-        <div className="max-w-md space-y-3">
-          <Layers className="w-12 h-12 mx-auto text-slate-300 stroke-1" />
-          <h3 className="text-base font-semibold text-slate-700">No Product Selected</h3>
-          <p className="text-xs text-slate-500">
-            Select a product from the left catalog sidebar or import a new supplier item to get started.
-          </p>
+      <main className="flex-1 bg-slate-50 flex items-center justify-center p-8">
+        <div className="max-w-md w-full text-center">
+          <div className="bg-white border border-dashed border-slate-300 rounded-3xl p-10 space-y-5 shadow-2xs">
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center">
+              <Layers className="w-8 h-8 text-indigo-500 stroke-[1.5]" />
+            </div>
+
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-bold text-slate-800">Add a New Product</h3>
+              <p className="text-sm text-slate-500">
+                Upload supplier images to create a product, or pick an existing product from the catalog on the left.
+              </p>
+            </div>
+
+            <button
+              onClick={() => onOpenNewProductModal?.()}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-colors shadow-xs"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add New Product</span>
+            </button>
+          </div>
         </div>
       </main>
     );
@@ -261,7 +301,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
       className: 'bg-purple-100 text-purple-800 border border-purple-200',
     },
     web_sourced: {
-      label: 'Web verified',
+      label: 'Google Images',
       className: 'bg-amber-100 text-amber-800 border border-amber-200',
     },
     nasbridge: {
@@ -346,6 +386,17 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                 <Upload className="w-3.5 h-3.5" />
                 <span>Upload Images</span>
               </button>
+
+              {/* Delete Product - dark red, deliberately separated from the
+                  other actions so it doesn't get bumped by accident. */}
+              <button
+                onClick={() => onRequestDeleteProduct?.(product)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-red-800 hover:bg-red-900 text-white rounded-md transition-colors shadow-xs"
+                title="Permanently delete this product and all its images"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Product</span>
+              </button>
             </div>
 
             {/* WooCommerce Delivery Action */}
@@ -394,7 +445,10 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                 img.source === 'nanobanana'
             );
             const hasNasImages = product.images.some(img => img.source === 'nasbridge');
-            const isReady = product.status === 'final_set_ready' || product.status === 'delivered' || finalSetImages.length > 0;
+            // Deliberately NOT keyed off finalSetImages.length: starring an image
+            // into the final set is a manual curation action, unrelated to whether
+            // the (still-deferred) NAS/auto-final-set pipeline steps have run.
+            const isReady = product.status === 'final_set_ready' || product.status === 'delivered';
 
             type StepState = 'finished' | 'active' | 'pending';
             let step1State: StepState = 'finished'; // Draft always finished when item exists
@@ -726,7 +780,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                       : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
                   }`}
                 >
-                  Web verified ({countMatching('web')})
+                  Google Images ({countMatching('web')})
                 </button>
 
                 <button
@@ -865,10 +919,9 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                         const tag = img.tags?.[0];
                         return (
                           <div
-                            className={`flex items-center justify-between text-xs pt-0.5 ${tag ? '' : 'opacity-50'}`}
+                            className={`flex items-center justify-end text-xs pt-0.5 ${tag ? '' : 'opacity-50'}`}
                             title={tag ? undefined : DEFERRED_TITLE}
                           >
-                            <span className="text-[11px] font-semibold text-slate-500">Categorization Tag:</span>
                             <span
                               className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
                                 tag
@@ -882,11 +935,13 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                         );
                       })()}
 
-                      {/* Prompt used notes - displayed ONLY for images improved via custom prompt */}
-                      {img.promptUsed && (
-                        <div className="text-[11px] bg-slate-50 border border-slate-200/80 p-2 rounded-xl text-slate-600 line-clamp-3">
-                          <span className="font-semibold text-slate-700">Prompt: </span>
-                          {img.promptUsed}
+                      {/* User's custom prompt - displayed ONLY for images edited via the
+                          "Improve Image" button, never for the automatic pipeline's own
+                          prompts (those live in promptUsed, a separate field). */}
+                      {img.userPrompt && (
+                        <div className="text-[11px] bg-indigo-50/60 border border-indigo-100 p-2 rounded-xl text-indigo-900 line-clamp-3">
+                          <span className="font-semibold text-indigo-700">Improve prompt: </span>
+                          {img.userPrompt}
                         </div>
                       )}
 
@@ -1319,6 +1374,14 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
       {/* Removed: a URL-based "add image" modal that no visible control could open
           and that posted to a route which no longer accepts images by URL.
           Real uploads go through MultiFileUploadModal via onOpenUploadModal. */}
+
+      <ImageImproveModal
+        image={improveTarget}
+        productTitle={product.title}
+        isOpen={improveTarget !== null}
+        onClose={() => setImproveTarget(null)}
+        onImprove={handleImproveImage}
+      />
     </main>
   );
 };

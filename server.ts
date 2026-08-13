@@ -14,9 +14,18 @@ import {
   getImage,
   setImageFinalSet,
   deleteImage,
+  deleteProduct,
+  applyImageImprovement,
 } from "./db/products.js";
-import { getPublicSettings, updateSettings } from "./db/settings.js";
-import { listActiveJobs } from "./db/jobs.js";
+import {
+  getPublicSettings,
+  updateSettings,
+  getOpenAiKey,
+  getOpenAiModel,
+  getImageModel,
+  getImageDeliveryMode,
+} from "./db/settings.js";
+import { listActiveJobs, getActiveJobForProduct } from "./db/jobs.js";
 import {
   configureRunner,
   initRunner,
@@ -32,6 +41,13 @@ import {
   getProductUploadDir,
   reserveFilename,
 } from "./server/uploads.js";
+import {
+  OpenAiError,
+  imageToDataUrl,
+  imageToPublicUrl,
+  improveImageWithPrompt,
+} from "./server/jobs/openai.js";
+import { normalizeToSquare, removeImageFile } from "./server/jobs/images.js";
 
 const parseId = (value: string): number | null => {
   const id = Number(value);
@@ -332,15 +348,136 @@ async function startServer() {
     }
   });
 
+  // 9. Delete product - permanently removes the product row (which cascades to
+  // its images and jobs) and its uploads/<id> folder on disk. Refused while a
+  // job is still active for the product, same as the job-start conflict check.
+  app.delete("/api/products/:id", async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: "Invalid product id" });
+
+    try {
+      if (!(await productExists(id))) {
+        return res.status(404).json({ success: false, error: "Product not found" });
+      }
+
+      const activeJob = await getActiveJobForProduct(id);
+      if (activeJob) {
+        return res.status(409).json({
+          success: false,
+          error: "Stop the running job before deleting this product.",
+        });
+      }
+
+      await deleteProduct(id);
+
+      // Row (and its images/jobs, via ON DELETE CASCADE) is gone; a missing
+      // folder is the desired end state either way.
+      await fs.promises
+        .rm(path.join(UPLOADS_ROOT, String(id)), { recursive: true, force: true })
+        .catch((fsErr) => console.error("Failed to remove product upload folder:", fsErr));
+
+      res.json({ success: true });
+    } catch (err: any) {
+      console.error("Failed to delete product:", err);
+      res.status(500).json({ success: false, error: "Failed to delete product" });
+    }
+  });
+
+  // 10. Improve image - a manual, per-image edit driven by a user-typed prompt.
+  // Unrelated to the automatic enrichment pipeline: no house prompt, no other
+  // stage runs, and the result always overwrites the same image row rather than
+  // adding a new one.
+  app.post("/api/products/:id/images/:imageId/improve", async (req, res) => {
+    const id = parseId(req.params.id);
+    const imageId = parseId(req.params.imageId);
+    if (!id || !imageId) {
+      return res.status(400).json({ success: false, error: "Invalid id" });
+    }
+
+    const prompt = typeof req.body?.prompt === "string" ? req.body.prompt.trim() : "";
+    if (!prompt) {
+      return res.status(400).json({ success: false, error: "A prompt is required" });
+    }
+
+    try {
+      const image = await getImage(id, imageId);
+      if (!image) {
+        return res.status(404).json({ success: false, error: "Image not found" });
+      }
+
+      const apiKey = await getOpenAiKey();
+      if (!apiKey) {
+        return res.status(400).json({
+          success: false,
+          error: "No OpenAI API key configured. Add one in System Settings.",
+        });
+      }
+
+      const deliveryMode = await getImageDeliveryMode();
+      const imageUrl =
+        deliveryMode === "base64"
+          ? imageToDataUrl(UPLOADS_ROOT, id, image.filename)
+          : imageToPublicUrl(id, image.filename);
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 120_000);
+
+      let bytes: Buffer;
+      try {
+        const result = await improveImageWithPrompt({
+          apiKey,
+          model: await getOpenAiModel(),
+          imageModel: await getImageModel(),
+          imageDataUrl: imageUrl,
+          prompt,
+          signal: controller.signal,
+        });
+        bytes = result.bytes;
+      } finally {
+        clearTimeout(timeout);
+      }
+
+      const baseName = path.basename(image.filename, path.extname(image.filename));
+      const normalized = await normalizeToSquare(bytes, id, baseName);
+
+      // Once a "Supplier Raw" / "Google Images" photo has been AI-edited it is no
+      // longer the untouched original those badges promise, so reclassify it.
+      // Images already flagged as AI-derived keep whatever source they had.
+      const nextSource: "gpt_enhanced" | null =
+        image.source === "raw_supplier" || image.source === "web_sourced"
+          ? "gpt_enhanced"
+          : null;
+
+      try {
+        await applyImageImprovement(id, imageId, {
+          filename: normalized.filename,
+          width: normalized.width,
+          height: normalized.height,
+          userPrompt: prompt,
+          source: nextSource,
+        });
+      } catch (dbErr) {
+        // The new file is orphaned if the DB write failed - clean it up.
+        await removeImageFile(id, normalized.filename);
+        throw dbErr;
+      }
+
+      await removeImageFile(id, image.filename);
+
+      res.json({ success: true, product: await getProduct(id) });
+    } catch (err: any) {
+      console.error("Failed to improve image:", err);
+      const message = err instanceof OpenAiError ? err.message : "Failed to improve image";
+      res.status(500).json({ success: false, error: message });
+    }
+  });
+
   // --- DEFERRED routes -------------------------------------------------------
-  // No product-level field beyond the title is stored yet, and product deletion
-  // is not needed at this stage.
+  // No product-level field beyond the title is stored yet.
   app.put("/api/products/:id", notImplemented("Editing product details"));
-  app.delete("/api/products/:id", notImplemented("Deleting products"));
 
   app.post("/api/products/:id/images", notImplemented("Adding an image by URL"));
   app.post("/api/products/:id/images/batch", notImplemented("Batch image import"));
-  app.post("/api/products/:id/images/:imageId/improve", notImplemented("AI image improvement"));
   app.post("/api/products/:id/ai-enhance-all", notImplemented("AI enhance all"));
   app.post("/api/products/:id/nasbridge-pipeline", notImplemented("The NasBridge pipeline"));
   app.post("/api/products/:id/auto-final-set", notImplemented("Auto final set curation"));

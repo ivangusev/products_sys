@@ -9,7 +9,8 @@ import {
   Sparkles,
   Box,
   Loader2,
-  AlertCircle
+  AlertCircle,
+  Trash2
 } from 'lucide-react';
 import { Product, Job, STAGE_LABELS } from '../types';
 
@@ -19,6 +20,7 @@ interface ProductSidebarProps {
   onSelectProduct: (id: number) => void;
   onOpenNewProductModal: () => void;
   onOpenSettingsModal: () => void;
+  onRequestDeleteProduct: (product: Product) => void;
 }
 
 export const ProductSidebar: React.FC<ProductSidebarProps> = ({
@@ -27,6 +29,7 @@ export const ProductSidebar: React.FC<ProductSidebarProps> = ({
   onSelectProduct,
   onOpenNewProductModal,
   onOpenSettingsModal,
+  onRequestDeleteProduct,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -127,12 +130,6 @@ export const ProductSidebar: React.FC<ProductSidebarProps> = ({
           <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
             Products Catalog ({products.length})
           </h2>
-          <button
-            onClick={onOpenNewProductModal}
-            className="text-xs text-indigo-600 hover:text-indigo-700 font-semibold flex items-center gap-1 bg-indigo-50 px-2.5 py-1 rounded-md border border-indigo-100 hover:bg-indigo-100 transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5" /> Import
-          </button>
         </div>
 
         {/* Search Input */}
@@ -173,6 +170,19 @@ export const ProductSidebar: React.FC<ProductSidebarProps> = ({
                     : 'hover:bg-slate-50/80 border-transparent rounded-xl'
                 }`}
               >
+                {/* Delete Trigger - hidden until the row is hovered, so the list
+                    stays clean and a delete is never one accidental click away. */}
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRequestDeleteProduct(p);
+                  }}
+                  className="absolute top-2 right-2 z-10 p-1.5 rounded-lg bg-white border border-red-200 text-red-600 opacity-0 group-hover:opacity-100 hover:bg-red-50 hover:text-red-700 transition-all shadow-xs"
+                  title="Delete product"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+
                 {/* Product Thumbnail */}
                 <div className="relative w-12 h-12 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0">
                   {mainImg ? (
