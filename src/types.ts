@@ -19,10 +19,14 @@ export type ImageSource =
 /**
  * What a generated image depicts. Null on images that are just the product.
  *
- * 'size', 'color' and 'installation' are no longer produced - the pipeline now
- * makes one banner kind ('feature') rather than four specialised ones. They stay
- * in the union because `kind` is a VARCHAR and rows written before the change
- * still carry those values; KIND_LABELS still renders them.
+ * 'size' and 'installation' are no longer produced - the pipeline makes one
+ * banner kind ('feature') rather than four specialised ones. They stay in the
+ * union because `kind` is a VARCHAR and rows written before the change still
+ * carry those values; KIND_LABELS still renders them.
+ *
+ * 'color' is produced again, but conditionally rather than as part of the fixed
+ * mix: only when research actually sees the product in more than one colour in
+ * the supplier photos. See ProductResearch.colorVariants.
  */
 export type ImageKind =
   | 'main'
@@ -207,6 +211,21 @@ export interface JobEvent {
   product?: Product;
 }
 
+/**
+ * One colour version of a product, as seen in the supplier photographs.
+ *
+ * The order of the list is the numbering in the generated colour grid: the first
+ * entry is cell 1. It is therefore the mapping between a number printed on that
+ * image and the colour a customer would be choosing.
+ */
+export interface ColorVariant {
+  /** Plain English colour name, e.g. "mustard yellow". */
+  name: string;
+  /** 0-based index into the supplier photos of the shot showing this colour.
+   *  Several colours can share one index when a single photo shows them all. */
+  imageIndex: number;
+}
+
 /** What the research stage established about the product. Stored as one JSON column. */
 export interface ProductResearch {
   brand: string;
@@ -215,6 +234,9 @@ export interface ProductResearch {
   confidence: 'high' | 'medium' | 'low';
   searchQueryUsed: string;
   sourceUrls: string[];
+  /** Colour versions visible in the supplier photos. Empty when the product only
+   *  appears in one colour, and absent on rows written before this was recorded. */
+  colorVariants?: ColorVariant[];
 }
 
 export interface Product {

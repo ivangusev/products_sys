@@ -42,6 +42,9 @@ export async function runResearch(
     confidence: research.confidence,
     searchQueryUsed: research.searchQueryUsed,
     sourceUrls: research.sourceUrls,
+    // Kept because the generated colour grid numbers its cells in this order,
+    // so this list is the only record of which colour "3" on that image is.
+    colorVariants: research.colorVariants,
   });
 
   if (!research.productNameHe) {

@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { ImageKind, ImageTag } from "../../src/types.js";
+import { ColorVariant, ImageKind, ImageTag } from "../../src/types.js";
 
 // Every OpenAI call the enrichment pipeline makes.
 //
@@ -64,8 +64,13 @@ export class OpenAiError extends Error {}
  * Reading it back off the image would mean an extra vision call per generated
  * image to re-learn what we specified.
  *
- * Only the first three are produced now; size/color/installation remain so old
- * rows still resolve a tag. Keep this in step with KIND_BRIEFS.
+ * Only 'feature', 'product_use', 'lifestyle' and (conditionally) 'color' are
+ * produced now; size/installation remain so old rows still resolve a tag. Keep
+ * this in step with KIND_BRIEFS.
+ *
+ * 'color' is false: a colour grid carries nothing but cell numbers, which are
+ * bare digits rather than copy, so none of the Hebrew banner styling applies to
+ * it - it builds its own prompt entirely (buildColorGridPrompt).
  */
 const KIND_HAS_TEXT: Record<ImageKind, boolean> = {
   main: false,
@@ -73,16 +78,20 @@ const KIND_HAS_TEXT: Record<ImageKind, boolean> = {
   product_use: false,
   feature: true, // headline + callout labels
   size: true,
-  color: true,
+  color: false,
   installation: true,
 };
 
 /**
  * The categorization tag a generated image gets: one that carries copy is a
  * banner, one that is purely a scene is lifestyle.
+ *
+ * The colour grid is neither - it is the one image on a listing whose job is to
+ * show the range of finishes, and it is what the "color grid" tag exists for, so
+ * it is named explicitly rather than falling through the copy/scene split.
  */
 export const tagForGeneratedKind = (kind: ImageKind): ImageTag =>
-  KIND_HAS_TEXT[kind] ? "banner" : "lifestyle";
+  kind === "color" ? "color grid" : KIND_HAS_TEXT[kind] ? "banner" : "lifestyle";
 
 // ---------------------------------------------------------------------------
 // Image addressing
@@ -513,6 +522,15 @@ export interface ResearchResult {
   bestImageIndex: number;
   /** Hebrew, hyphen-separated, no extension. The stem for generated filenames. */
   seoNameHe: string;
+  /**
+   * The colour versions the model could actually SEE across the supplier photos,
+   * in the order it saw them presented.
+   *
+   * Empty unless there are at least two of them - one colour is not a range, and
+   * the colour grid this feeds would have nothing to compare. Normalising that
+   * here means the generate stage only has to ask whether the list is non-empty.
+   */
+  colorVariants: ColorVariant[];
   /** Candidates named by the model, plus everything the search tool returned. */
   candidateImages: SearchImage[];
   /**
@@ -570,6 +588,16 @@ const RESEARCH_PROMPT = [
   "  hyphen-separated, no file extension, 3-7 words. Brand names and model codes",
   "  stay in Latin script. Example for a Bosch window vacuum:",
   "  שואב-חלונות-Bosch-GlassVAC",
+  "- colorVariants: the colour versions of this product that are VISIBLE in the",
+  "  photographs. Supplier sets often show one item in several finishes - either as",
+  "  separate shots, or as a single composite picture with every colour side by side.",
+  "  List each distinct colour once, in the order the supplier presents them, with a",
+  "  plain English colour name and the 0-based index of the photograph that shows it",
+  "  most clearly. The same index may appear several times when one photograph shows",
+  "  several colours. Return an empty array unless you can genuinely SEE the same",
+  "  product in more than one colour: do not infer variants from a spec sheet, from",
+  "  text on the packaging, or from what you know the model is generally sold in, and",
+  "  never list the colours of packaging, accessories or the background.",
   "- sourceUrls: the pages you actually used.",
 ].join("\n");
 
@@ -604,6 +632,28 @@ const RESEARCH_SCHEMA = {
       type: "string",
       description: "Hebrew hyphen-separated SEO file name stem, no extension",
     },
+    colorVariants: {
+      type: "array",
+      description:
+        "Distinct colour versions of the product visible in the photographs, in " +
+        "the order presented. Empty when only one colour is shown.",
+      items: {
+        type: "object",
+        properties: {
+          name: {
+            type: "string",
+            description: "Plain English colour name, e.g. 'mustard yellow'",
+          },
+          imageIndex: {
+            type: "integer",
+            description:
+              "0-based index of the supplied photograph showing this colour most clearly",
+          },
+        },
+        required: ["name", "imageIndex"],
+        additionalProperties: false,
+      },
+    },
   },
   required: [
     "productNameEn",
@@ -616,9 +666,53 @@ const RESEARCH_SCHEMA = {
     "appearance",
     "bestImageIndex",
     "seoNameHe",
+    "colorVariants",
   ],
   additionalProperties: false,
 };
+
+/**
+ * How many colours one grid may show.
+ *
+ * Ten is three rows of four, three and three in a square image - past that the
+ * cells get small enough that the image model stops rendering the product
+ * recognisably in each one, which is the whole point of the picture. A product
+ * sold in more finishes than this gets the first ten the supplier presents,
+ * which are the ones the supplier led with.
+ */
+export const MAX_COLOR_VARIANTS = 10;
+
+/**
+ * Cleans up the colour list the model returned.
+ *
+ * Everything here is defensive against a plausible-looking but unusable answer:
+ * a photo index that does not exist would index `undefined` in the generate
+ * stage, the same colour named twice would produce two identical cells, and a
+ * single colour is not a range worth drawing a grid of.
+ */
+function readColorVariants(raw: unknown, imageCount: number): ColorVariant[] {
+  if (!Array.isArray(raw)) return [];
+
+  const seen = new Set<string>();
+  const variants: ColorVariant[] = [];
+
+  for (const entry of raw) {
+    const name = typeof entry?.name === "string" ? entry.name.trim() : "";
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+
+    const index = Number(entry?.imageIndex);
+    variants.push({
+      name,
+      imageIndex:
+        Number.isInteger(index) && index >= 0 && index < imageCount ? index : 0,
+    });
+
+    if (variants.length === MAX_COLOR_VARIANTS) break;
+  }
+
+  return variants.length >= 2 ? variants : [];
+}
 
 /**
  * Identifies the product and locates it online.
@@ -701,6 +795,7 @@ export async function researchProduct(opts: {
     appearance: (parsed.appearance || "").trim(),
     seoNameHe: (parsed.seoNameHe || "").trim(),
     bestImageIndex,
+    colorVariants: readColorVariants(parsed.colorVariants, opts.imageUrls.length),
     usage: { durationMs: Date.now() - startedAt, tokens: readUsage(body) },
     // Taken from the tool results rather than from the model's prose: URLs a
     // model retypes are frequently subtly wrong, while these are the exact
@@ -833,15 +928,21 @@ export async function improveImageWithPrompt(opts: {
 /**
  * What each generated image shows.
  *
- * Three kinds, not seven. The old set had the research model choose between
- * size charts, colour grids and installation sequences per product, which meant
- * a lot of machinery deciding which specialised layout a product deserved - and
- * those layouts are the ones image models render worst, being dense with small
- * text. The listing wants product-in-use shots, lifestyle scenes and promotional
- * banners; that is what these are.
+ * Three fixed kinds, not seven. The old set had the research model choose
+ * between size charts, colour grids and installation sequences per product,
+ * which meant a lot of machinery deciding which specialised layout a product
+ * deserved - and those layouts are the ones image models render worst, being
+ * dense with small text. The listing wants product-in-use shots, lifestyle
+ * scenes and promotional banners; that is what GENERATED_KINDS are.
  *
- * size/color/installation keep briefs only so the Record stays total - nothing in
- * GENERATED_KINDS refers to them any more.
+ * 'color' is the one specialised layout that came back, on a different footing:
+ * it is not chosen from a menu but produced only when research saw the product
+ * in more than one colour, its content is dictated by what was seen rather than
+ * invented, and its only text is cell numbers - so it avoids what made the old
+ * specialised kinds unreliable. Its brief here is a summary; the prompt it
+ * actually sends is buildColorGridPrompt.
+ *
+ * size/installation keep briefs only so the Record stays total.
  */
 const KIND_BRIEFS: Record<ImageKind, string> = {
   main: "A clean hero shot of the product on a plain background.",
@@ -857,7 +958,9 @@ const KIND_BRIEFS: Record<ImageKind, string> = {
     "across the top naming its single most compelling selling point, and one or two " +
     "small outlined callout labels placed beside the exact parts they describe.",
   size: "The product beside a familiar everyday object for scale.",
-  color: "A tidy row of the product in the colour variants it is sold in.",
+  color:
+    "A numbered grid of identical shots of the product, one cell per colour it is " +
+    "sold in.",
   installation: "A short numbered sequence showing how the product is set up.",
 };
 
@@ -946,6 +1049,95 @@ export interface ProductContext {
 }
 
 /**
+ * How the cells of a colour grid are laid out: one number per row, left to right.
+ *
+ * Four cells to a row at most, because the image is square: a fifth column makes
+ * every cell a tall thin sliver, and the product in it too small to tell one
+ * finish from another. So the rows grow instead - up to three of them at the ten
+ * colour ceiling.
+ *
+ * Rows are balanced rather than filled: five colours read better as 3 + 2 than
+ * as 4 + 1, which would leave a visibly empty cell the model then tends to fill
+ * with something nobody asked for. Four gets its own floor of two rows for the
+ * same reason - 2 + 2 is square, one row of four is a strip.
+ */
+export function colorGridRows(count: number): number[] {
+  const rows = count <= 3 ? 1 : Math.max(2, Math.ceil(count / 4));
+  const perRow = Math.floor(count / rows);
+  const remainder = count % rows;
+  return Array.from({ length: rows }, (_, i) => perRow + (i < remainder ? 1 : 0));
+}
+
+/**
+ * Builds the prompt for the colour-variant grid. Exported for testing.
+ *
+ * Separate from buildGenerationPrompt because almost nothing the other kinds say
+ * applies here: there is no Hebrew copy to rule on, no headline, no house banner
+ * style, and the composition is dictated rather than described. What this prompt
+ * spends its words on instead is sameness - one product, one angle, one scale,
+ * one background, differing in colour only - because a grid whose cells drift in
+ * framing reads as eight different products rather than one in eight finishes.
+ *
+ * The colours are numbered in the order research saw them, so the digits on the
+ * image line up with ProductResearch.colorVariants and a person can tell later
+ * what "colour 3" was.
+ */
+export function buildColorGridPrompt(
+  product: ProductContext,
+  colors: ColorVariant[]
+): string {
+  const rows = colorGridRows(colors.length);
+
+  const identity = [
+    product.brand && `Brand: ${product.brand}`,
+    product.modelCode && `Model: ${product.modelCode}`,
+  ]
+    .filter(Boolean)
+    .join(". ");
+
+  return [
+    `Create a colour-variant grid image for an Israeli online store selling: ${product.productNameEn}.`,
+    ...(identity ? [identity + "."] : []),
+    "",
+    `LAYOUT: divide the square image into exactly ${colors.length} equal rectangular cells, ` +
+      `arranged as ${rows.map((n, i) => `row ${i + 1}: ${n} cells`).join(", ")}. ` +
+      "Cells are all the same size, butted together or separated by thin white gutters, " +
+      "and reach the edges of the image - no outer frame, margin or border.",
+    "",
+    "Each cell shows THE SAME product in a different colour. Everything except the",
+    "colour is identical from cell to cell: the same model, the same viewing angle,",
+    "the same distance and scale, the same soft even studio lighting, and the same",
+    "plain very light neutral background. The product is centred in its cell with",
+    "comfortable space around it, and appears at the same size in every cell.",
+    "",
+    "THE CELLS, numbered left to right and then top to bottom:",
+    ...colors.map((color, i) => `${i + 1}. ${color.name}`),
+    "",
+    "NUMBERING: print each cell's number inside that cell as a single large plain",
+    "digit, dark grey-black (#111111), in a clean modern sans-serif, placed in the",
+    "same spot in every cell - beside the product, clear of it, near the lower",
+    "outer corner. No circle, box, outline or shadow around the digit.",
+    "",
+    "THE PRODUCT - this is the actual item, reproduce it faithfully:",
+    product.appearance ||
+      `${product.productNameEn}, as shown in the reference photographs.`,
+    "",
+    "The product must look exactly like the one in the reference photographs - same",
+    "shape, proportions, materials, logos and details in every cell. The reference",
+    "photographs also show the real colour finishes: match each listed colour to the",
+    "real finish rather than to a generic version of that colour name. Do not",
+    "redesign the product, do not invent features it does not have, and do not add",
+    "branding it does not carry.",
+    "",
+    "NO TEXT other than the cell digits: no colour names, no product name, no",
+    "headline, no captions, no labels, no logos, no watermarks, no price, in any",
+    "language. No people, no hands, no plants, books, cups or any other prop, no",
+    "scenery, no arrows and no decoration. Nothing in a cell except the product,",
+    "its soft contact shadow and its number.",
+  ].join("\n");
+}
+
+/**
  * Builds the prompt for one generated marketing image. Exported for testing.
  *
  * Carries the research findings explicitly - name, brand, model code and the
@@ -958,8 +1150,14 @@ export function buildGenerationPrompt(
   kind: ImageKind,
   product: ProductContext,
   /** Which repeat of this kind within the set. 0 is the first. */
-  variant = 0
+  variant = 0,
+  /** Colour grid only: the variants to draw, in cell order. */
+  colors: ColorVariant[] = []
 ): string {
+  if (kind === "color" && colors.length > 0) {
+    return buildColorGridPrompt(product, colors);
+  }
+
   const variations = KIND_VARIATIONS[kind];
   const variation = variations[variant % variations.length];
 
@@ -1013,7 +1211,7 @@ export function buildGenerationPrompt(
   return lines.join("\n");
 }
 
-/** Generates one new marketing image, seeded with a real photo of the product. */
+/** Generates one new marketing image, seeded with real photos of the product. */
 export async function generateMarketingImage(opts: {
   apiKey: string;
   imageModel: string;
@@ -1021,17 +1219,29 @@ export async function generateMarketingImage(opts: {
   /** Which repeat of this kind within the set, so repeats differ from each other. */
   variant?: number;
   product: ProductContext;
-  /** The reference photo research picked as the clearest view of the product. */
-  reference: ImageInput;
+  /**
+   * Real photos of the product to draw from. Usually just the one research
+   * picked as the clearest view; a colour grid passes the photo of each colour
+   * as well, because a colour name in a prompt is a far weaker description of a
+   * finish than the photograph of it.
+   */
+  references: ImageInput[];
+  /** Colour grid only: the variants to draw, in cell order. */
+  colors?: ColorVariant[];
   signal: AbortSignal;
 }): Promise<{ bytes: Buffer; prompt: string; usage: CallUsage }> {
-  const prompt = buildGenerationPrompt(opts.kind, opts.product, opts.variant ?? 0);
+  const prompt = buildGenerationPrompt(
+    opts.kind,
+    opts.product,
+    opts.variant ?? 0,
+    opts.colors ?? []
+  );
 
   const { bytes, usage } = await imageTransport({
     apiKey: opts.apiKey,
     model: opts.imageModel,
     prompt,
-    images: [opts.reference],
+    images: opts.references,
     signal: opts.signal,
   });
 

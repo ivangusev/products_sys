@@ -179,7 +179,14 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
       // first and upload into it. At this stage a product is nothing but an id,
       // so the request carries no body. Reuse the id from a prior attempt on
       // retry rather than creating a second product.
-      let productId = targetProduct?.id ?? createdProductId ?? undefined;
+      //
+      // The mode decides where the files go, and nothing else does. targetProduct
+      // is whichever product happens to be open, which the parent passes in both
+      // modes - so consulting it here at all meant "New product" silently uploaded
+      // into the open product instead of creating one, whenever a product was open.
+      let productId =
+        mode === 'create_product' ? createdProductId ?? undefined : targetProduct?.id;
+
       if (mode === 'create_product' && !productId) {
         const res = await fetch('/api/products', { method: 'POST' });
         const data = await res.json();
