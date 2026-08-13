@@ -1,6 +1,7 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { X, Upload, Trash2, Plus, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { Product } from '../types';
+import { setSuppressFullReload } from '../lib/hmrUploadGuard';
 
 interface MultiFileUploadModalProps {
   isOpen: boolean;
@@ -76,6 +77,13 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
   // The product row created by the first attempt in 'create_product' mode, kept
   // around so a retry re-targets it instead of creating another one each time.
   const [createdProductId, setCreatedProductId] = useState<number | null>(null);
+
+  // Dev-only: a stray file-watcher reload must not abort uploads or wipe the
+  // selected file list while this modal is open. See hmrUploadGuard.ts.
+  useEffect(() => {
+    setSuppressFullReload(isOpen);
+    return () => setSuppressFullReload(false);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
