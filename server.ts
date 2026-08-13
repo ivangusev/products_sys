@@ -16,14 +16,13 @@ import {
   deleteImage,
   deleteProduct,
   applyImageImprovement,
+  addProductTokens,
 } from "./db/products.js";
 import {
   getPublicSettings,
   updateSettings,
   getOpenAiKey,
-  getOpenAiModel,
   getImageModel,
-  getImageDeliveryMode,
 } from "./db/settings.js";
 import { listActiveJobs, getActiveJobForProduct } from "./db/jobs.js";
 import {
@@ -42,12 +41,15 @@ import {
   reserveFilename,
 } from "./server/uploads.js";
 import {
+  CallUsage,
   OpenAiError,
-  imageToDataUrl,
-  imageToPublicUrl,
   improveImageWithPrompt,
 } from "./server/jobs/openai.js";
-import { normalizeToSquare, removeImageFile } from "./server/jobs/images.js";
+import {
+  normalizeToSquare,
+  readImageFile,
+  removeImageFile,
+} from "./server/jobs/images.js";
 
 const parseId = (value: string): number | null => {
   const id = Number(value);
@@ -413,26 +415,24 @@ async function startServer() {
         });
       }
 
-      const deliveryMode = await getImageDeliveryMode();
-      const imageUrl =
-        deliveryMode === "base64"
-          ? imageToDataUrl(UPLOADS_ROOT, id, image.filename)
-          : imageToPublicUrl(id, image.filename);
-
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 120_000);
 
       let bytes: Buffer;
+      let usage: CallUsage;
       try {
+        // Bytes off disk, not a URL: /v1/images/edits takes multipart file parts
+        // and has no URL form, so the Image delivery mode setting does not apply
+        // here. It still governs the research call, which does send URLs.
         const result = await improveImageWithPrompt({
           apiKey,
-          model: await getOpenAiModel(),
           imageModel: await getImageModel(),
-          imageDataUrl: imageUrl,
+          image: { bytes: readImageFile(id, image.filename), filename: image.filename },
           prompt,
           signal: controller.signal,
         });
         bytes = result.bytes;
+        usage = result.usage;
       } finally {
         clearTimeout(timeout);
       }
@@ -455,7 +455,10 @@ async function startServer() {
           height: normalized.height,
           userPrompt: prompt,
           source: nextSource,
+          durationMs: usage.durationMs,
+          tokensUsed: usage.tokens,
         });
+        await addProductTokens(id, usage.tokens);
       } catch (dbErr) {
         // The new file is orphaned if the DB write failed - clean it up.
         await removeImageFile(id, normalized.filename);

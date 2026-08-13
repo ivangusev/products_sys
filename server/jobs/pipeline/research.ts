@@ -1,5 +1,5 @@
 import { researchProduct } from "../openai.js";
-import { setProductNames } from "../../../db/products.js";
+import { setProductNames, addProductTokens } from "../../../db/products.js";
 import { PipelineContext, PipelineState, supplierImageUrl } from "./context.js";
 
 // Stage 1 - identify the product and locate it online.
@@ -28,6 +28,10 @@ export async function runResearch(
   });
 
   state.research = research;
+
+  // Recorded before the names are: research is a paid call whether or not it
+  // produced anything usable, and the total should say so.
+  await addProductTokens(ctx.productId, research.usage.tokens);
 
   // Persisted immediately, before any image work is attempted. The names are the
   // single most valuable thing the run produces, and they should survive a

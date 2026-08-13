@@ -1,14 +1,42 @@
 import fs from "fs";
 import path from "path";
-import { ImageKind, ImageTag, GENERATED_KINDS } from "../../src/types.js";
+import { ImageKind, ImageTag } from "../../src/types.js";
 
-// Every OpenAI Responses API call the enrichment pipeline makes.
+// Every OpenAI call the enrichment pipeline makes.
 //
 // Plain fetch rather than an SDK: the project already avoids provider SDKs (it
 // dropped @google/genai for the same reason), and these are a handful of requests
 // against a stable endpoint.
+//
+// Two endpoints, deliberately:
+//
+//   /v1/responses      research only. It is the only call that needs the
+//                      web_search tool and a strict JSON schema, which is what
+//                      the Responses API is for.
+//
+//   /v1/images/edits   every image call. These used to go through /v1/responses
+//                      too, with image_generation as a tool - which meant a
+//                      reasoning model read the photo, thought about it, and only
+//                      then invoked the image model. That is two models per image
+//                      and the photo billed twice as input, to decide nothing:
+//                      the prompts below are fully written before the call. Going
+//                      direct removes a whole model from the critical path.
 
 const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
+const OPENAI_IMAGE_EDITS_URL = "https://api.openai.com/v1/images/edits";
+
+/**
+ * Render quality for every generated image.
+ *
+ * "high" was the single largest contributor to run time - it roughly quadruples
+ * render latency over "medium" for output that is then downsampled into a
+ * 1600x1600 JPEG anyway. If a specific image type turns out to need the detail,
+ * raise it there rather than globally.
+ */
+const IMAGE_QUALITY = "medium";
+
+/** Square, because normalizeToSquare pads everything to a square regardless. */
+const IMAGE_SIZE = "1024x1024";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".jpg": "image/jpeg",
@@ -26,11 +54,6 @@ export class OpenAiError extends Error {}
 
 // ---------------------------------------------------------------------------
 // Image kinds
-//
-// Declared up here rather than beside the generation prompts they describe:
-// RESEARCH_PROMPT is a module-level const that interpolates BANNER_KINDS, so
-// defining these lower down puts them in the temporal dead zone and the module
-// throws on import.
 // ---------------------------------------------------------------------------
 
 /**
@@ -39,19 +62,19 @@ export class OpenAiError extends Error {}
  * Derived from the briefs in KIND_BRIEFS rather than by inspecting the finished
  * picture: the brief is the instruction we send, so it is the thing that decides.
  * Reading it back off the image would mean an extra vision call per generated
- * image - four more paid requests per run - to re-learn what we specified.
+ * image to re-learn what we specified.
  *
- * Keep this in step with KIND_BRIEFS: if a brief stops asking for a headline or
- * captions, its flag here has to change too.
+ * Only the first three are produced now; size/color/installation remain so old
+ * rows still resolve a tag. Keep this in step with KIND_BRIEFS.
  */
 const KIND_HAS_TEXT: Record<ImageKind, boolean> = {
   main: false,
   lifestyle: false,
   product_use: false,
   feature: true, // headline + callout labels
-  size: true, // headline + dimension labels
-  color: true, // headline + colour labels
-  installation: true, // headline + numbered step captions
+  size: true,
+  color: true,
+  installation: true,
 };
 
 /**
@@ -60,9 +83,6 @@ const KIND_HAS_TEXT: Record<ImageKind, boolean> = {
  */
 export const tagForGeneratedKind = (kind: ImageKind): ImageTag =>
   KIND_HAS_TEXT[kind] ? "banner" : "lifestyle";
-
-/** The kinds that produce a banner, in the order to fall back through. */
-export const BANNER_KINDS: ImageKind[] = GENERATED_KINDS.filter((k) => KIND_HAS_TEXT[k]);
 
 // ---------------------------------------------------------------------------
 // Image addressing
@@ -188,6 +208,220 @@ export function setTransport(next: Transport): Transport {
 }
 
 // ---------------------------------------------------------------------------
+// Retry
+// ---------------------------------------------------------------------------
+
+/** Statuses worth trying again: rate limits and transient server faults. */
+const RETRYABLE = new Set([429, 500, 502, 503, 504]);
+
+const MAX_ATTEMPTS = 4;
+const BASE_BACKOFF_MS = 1_000;
+
+/**
+ * An OpenAI failure that carries its HTTP status, so retry can tell a rate limit
+ * from a content-policy refusal.
+ */
+export class OpenAiHttpError extends OpenAiError {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** Seconds from a Retry-After header, when the server sent one. */
+    readonly retryAfterMs: number | null
+  ) {
+    super(message);
+  }
+}
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      reject(err);
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+/**
+ * Retries a call through rate limits and transient server errors.
+ *
+ * Worth having now that images go out concurrently: before this, a single 429
+ * meant `generate.ts` caught the error, logged a note, and that image was
+ * silently missing from the listing forever. Backoff is exponential with jitter
+ * so a burst of parallel calls that all get limited does not retry in lockstep
+ * and limit itself again.
+ *
+ * Only retries what is actually transient. A 400 or a content-policy refusal
+ * fails on the first attempt - repeating it would just cost money.
+ */
+async function withRetry<T>(
+  label: string,
+  signal: AbortSignal,
+  fn: () => Promise<T>
+): Promise<T> {
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      return await fn();
+    } catch (err: any) {
+      if (err?.name === "AbortError") throw err;
+
+      const status = err instanceof OpenAiHttpError ? err.status : 0;
+      const retryable = err instanceof OpenAiHttpError && RETRYABLE.has(status);
+      if (!retryable || attempt === MAX_ATTEMPTS) throw err;
+
+      lastError = err;
+
+      // Honour Retry-After when given; otherwise back off exponentially.
+      const backoff = err.retryAfterMs ?? BASE_BACKOFF_MS * 2 ** (attempt - 1);
+      const jitter = Math.random() * 250;
+      console.warn(
+        `[openai] ${label} got ${status}, retrying in ${Math.round(backoff)}ms ` +
+          `(attempt ${attempt}/${MAX_ATTEMPTS})`
+      );
+      await sleep(backoff + jitter, signal);
+    }
+  }
+
+  throw lastError;
+}
+
+// ---------------------------------------------------------------------------
+// Image transport
+// ---------------------------------------------------------------------------
+
+/** How an image is handed to /v1/images/edits: raw bytes plus a filename. */
+export interface ImageInput {
+  bytes: Buffer;
+  filename: string;
+}
+
+/**
+ * What one paid call cost, recorded against whatever it produced.
+ *
+ * durationMs is wall-clock across the whole call including rate-limit retries -
+ * the number a person waiting on the run actually experiences, not the fastest
+ * attempt inside it.
+ */
+export interface CallUsage {
+  durationMs: number;
+  /** total_tokens as reported by the API, or null when it reported none. */
+  tokens: number | null;
+}
+
+/** Reads the usage block both the Responses and Images APIs return. */
+function readUsage(body: any): number | null {
+  const total = body?.usage?.total_tokens;
+  return typeof total === "number" ? total : null;
+}
+
+export interface ImageEditRequest {
+  apiKey: string;
+  model: string;
+  prompt: string;
+  /** The first is the image being edited; any others are extra references. */
+  images: ImageInput[];
+  signal: AbortSignal;
+}
+
+// No input_fidelity here: it is a gpt-image-1 parameter, and gpt-image-2 rejects
+// the request outright with invalid_input_fidelity_model rather than ignoring it.
+// Input detail is preserved by the prompt instead - see ENHANCE_PROMPT, which
+// spells out what must not change.
+
+/**
+ * One /v1/images/edits call, returning the rendered PNG bytes.
+ *
+ * multipart/form-data rather than JSON - the endpoint takes file parts. Node's
+ * global FormData/Blob cover this, so no multipart dependency is needed.
+ */
+async function requestImageEdit(
+  req: ImageEditRequest
+): Promise<{ bytes: Buffer; usage: CallUsage }> {
+  const startedAt = Date.now();
+
+  // Timed outside withRetry, so a call that was rate-limited and backed off
+  // reports the time it really took rather than the time of the attempt that
+  // happened to succeed.
+  const { bytes, tokens } = await withRetry(
+    `images/edits ${req.model}`,
+    req.signal,
+    async () => {
+      const form = new FormData();
+      form.append("model", req.model);
+      form.append("prompt", req.prompt);
+      form.append("size", IMAGE_SIZE);
+      form.append("quality", IMAGE_QUALITY);
+      form.append("n", "1");
+
+      for (const image of req.images) {
+        // `image[]` (not `image`) is what the endpoint expects for the
+        // multi-image form, and it accepts a single entry too - so one code path
+        // covers both.
+        form.append(
+          "image[]",
+          new Blob([new Uint8Array(image.bytes)], {
+            type: mimeForFilename(image.filename),
+          }),
+          image.filename
+        );
+      }
+
+      let res: Response;
+      try {
+        res = await fetch(OPENAI_IMAGE_EDITS_URL, {
+          method: "POST",
+          signal: req.signal,
+          headers: { Authorization: `Bearer ${req.apiKey}` },
+          body: form,
+        });
+      } catch (err: any) {
+        if (err?.name === "AbortError") throw err;
+        throw new OpenAiError(`Could not reach OpenAI: ${err.message}`);
+      }
+
+      if (!res.ok) {
+        const detail = await res.text().catch(() => "");
+        const retryAfter = Number(res.headers.get("retry-after"));
+        throw new OpenAiHttpError(
+          `OpenAI returned ${res.status}${detail ? `: ${detail.slice(0, 300)}` : ""}`,
+          res.status,
+          Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : null
+        );
+      }
+
+      const body: any = await res.json();
+      const b64 = body?.data?.[0]?.b64_json;
+      if (typeof b64 !== "string" || b64.length === 0) {
+        throw new OpenAiError("OpenAI did not return an image");
+      }
+      return { bytes: Buffer.from(b64, "base64"), tokens: readUsage(body) };
+    }
+  );
+
+  return { bytes, usage: { durationMs: Date.now() - startedAt, tokens } };
+}
+
+let imageTransport = requestImageEdit;
+
+/** Swaps the image transport. Test-only; always restore the previous value. */
+export function setImageTransport(next: typeof requestImageEdit) {
+  const previous = imageTransport;
+  imageTransport = next;
+  return previous;
+}
+
+function mimeForFilename(filename: string): string {
+  return MIME_BY_EXT[path.extname(filename).toLowerCase()] || "image/jpeg";
+}
+
+// ---------------------------------------------------------------------------
 // Response parsing
 // ---------------------------------------------------------------------------
 
@@ -221,27 +455,6 @@ function readStructuredOutput<T>(body: any): T {
   }
 }
 
-/** Pulls the base64 image out of an image_generation tool result. */
-function readGeneratedImage(body: any): Buffer {
-  const call = Array.isArray(body?.output)
-    ? body.output.find((item: any) => item.type === "image_generation_call")
-    : null;
-
-  if (!call || typeof call.result !== "string" || call.result.length === 0) {
-    // A refusal on an image request shows up as a plain message instead.
-    const message = Array.isArray(body?.output)
-      ? body.output.find((item: any) => item.type === "message")
-      : null;
-    const refusal = message?.content?.find((c: any) => c?.type === "refusal");
-    if (refusal) {
-      throw new OpenAiError(`Model refused to generate the image: ${refusal.refusal}`);
-    }
-    throw new OpenAiError("OpenAI did not return an image");
-  }
-
-  return Buffer.from(call.result, "base64");
-}
-
 /** Image results returned by the web_search tool, when it was asked for images. */
 function readSearchImages(body: any): SearchImage[] {
   if (!Array.isArray(body?.output)) return [];
@@ -271,13 +484,6 @@ export interface SearchImage {
   caption: string;
 }
 
-/** One marketing image the model thinks is worth generating, and its filename. */
-export interface SuggestedImage {
-  kind: ImageKind;
-  /** Hebrew, hyphen-separated, no extension. Becomes the file name on disk. */
-  seoNameHe: string;
-}
-
 export interface ResearchResult {
   productNameEn: string;
   productNameHe: string;
@@ -286,9 +492,35 @@ export interface ResearchResult {
   confidence: "high" | "medium" | "low";
   searchQueryUsed: string;
   sourceUrls: string[];
-  suggestedImages: SuggestedImage[];
+  /**
+   * A short factual description of what the product physically looks like,
+   * written by the model that actually examined the photos.
+   *
+   * This exists because gpt-image-2 is now called directly. Previously a
+   * reasoning model sat in front of it and could describe the product in its own
+   * words; now the prompt is all the image model gets, so the description has to
+   * be carried explicitly or the generated images drift off the real item.
+   */
+  appearance: string;
+  /**
+   * Index into the supplier photos of the best one to seed generation from.
+   *
+   * Generation used to pick at random, which meant a blurred or badly-angled
+   * upload could end up as the reference for the whole marketing set. The model
+   * has just examined every photo for identification, so it is already in the
+   * best position to say which one shows the product most clearly.
+   */
+  bestImageIndex: number;
+  /** Hebrew, hyphen-separated, no extension. The stem for generated filenames. */
+  seoNameHe: string;
   /** Candidates named by the model, plus everything the search tool returned. */
   candidateImages: SearchImage[];
+  /**
+   * What this call cost. Research runs web search over every supplier photo, so
+   * it is not a rounding error against the image calls - and it produces no
+   * image row, so it would be invisible if the totals were summed from images.
+   */
+  usage: CallUsage;
 }
 
 const RESEARCH_PROMPT = [
@@ -322,16 +554,22 @@ const RESEARCH_PROMPT = [
   "  could not confirm it. Report this honestly - it is recorded against the product",
   "  so a human can tell how much to trust the result.",
   "- brand / modelCode: empty strings if genuinely not determinable.",
-  "- suggestedImages: choose at most 4 marketing image types that would actually",
-  `  help sell THIS product, from: ${GENERATED_KINDS.join(", ")}.`,
-  "  Skip any that make no sense for it (no installation diagram for a t-shirt).",
-  `  At least 2 of your choices MUST come from: ${BANNER_KINDS.join(", ")} - these are`,
-  "  the ones that carry selling copy, and every listing needs at least two.",
-  "  For each one also give seoNameHe: a search-engine-friendly file name in Hebrew",
-  "  describing that specific image and this product, hyphen-separated, no file",
-  "  extension, 3-7 words. Brand names and model codes stay in Latin script.",
-  "  Example for a feature shot of a Bosch window vacuum:",
-  "  שואב-חלונות-Bosch-GlassVAC-מיכל-נשלף",
+  "- appearance: 2-4 sentences in ENGLISH describing exactly what the product",
+  "  physically looks like - its form, proportions, colours, materials, finish,",
+  "  and where its notable parts (buttons, ports, handles, markings) sit. Write it",
+  "  so that someone who has never seen the product could draw it correctly from",
+  "  your words alone. Describe only the object, never the photo's background or",
+  "  lighting. This text is fed to an image model, so be concrete and visual.",
+  "- bestImageIndex: the 0-based index of the ONE supplied photograph that shows",
+  "  the product most clearly and completely - sharp focus, the whole item in",
+  "  frame, an informative angle, minimal clutter or packaging. This photo is used",
+  "  as the visual reference for newly generated marketing images, so pick the one",
+  "  that best represents what the product actually looks like. The first photo is",
+  "  index 0.",
+  "- seoNameHe: a search-engine-friendly file name in Hebrew for this product,",
+  "  hyphen-separated, no file extension, 3-7 words. Brand names and model codes",
+  "  stay in Latin script. Example for a Bosch window vacuum:",
+  "  שואב-חלונות-Bosch-GlassVAC",
   "- sourceUrls: the pages you actually used.",
 ].join("\n");
 
@@ -350,21 +588,21 @@ const RESEARCH_SCHEMA = {
     confidence: { type: "string", enum: ["high", "medium", "low"] },
     searchQueryUsed: { type: "string" },
     sourceUrls: { type: "array", items: { type: "string" } },
-    suggestedImages: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          kind: { type: "string", enum: GENERATED_KINDS },
-          seoNameHe: {
-            type: "string",
-            description:
-              "Hebrew hyphen-separated SEO file name for this image, no extension",
-          },
-        },
-        required: ["kind", "seoNameHe"],
-        additionalProperties: false,
-      },
+    appearance: {
+      type: "string",
+      description:
+        "English visual description of the product itself, concrete enough to " +
+        "draw from. Fed to the image model.",
+    },
+    bestImageIndex: {
+      type: "integer",
+      description:
+        "0-based index of the clearest, most complete supplied photograph, to " +
+        "use as the visual reference for generated images",
+    },
+    seoNameHe: {
+      type: "string",
+      description: "Hebrew hyphen-separated SEO file name stem, no extension",
     },
   },
   required: [
@@ -375,7 +613,9 @@ const RESEARCH_SCHEMA = {
     "confidence",
     "searchQueryUsed",
     "sourceUrls",
-    "suggestedImages",
+    "appearance",
+    "bestImageIndex",
+    "seoNameHe",
   ],
   additionalProperties: false,
 };
@@ -396,6 +636,8 @@ export async function researchProduct(opts: {
   imageUrls: string[];
   signal: AbortSignal;
 }): Promise<ResearchResult> {
+  const startedAt = Date.now();
+
   const body = await transport(
     {
       model: opts.model,
@@ -440,18 +682,26 @@ export async function researchProduct(opts: {
     throw new OpenAiError("OpenAI response did not include a product name");
   }
 
+  // Clamped rather than trusted: an out-of-range index would otherwise index
+  // undefined and take down the generate stage. 0 is a safe fallback - it is the
+  // first upload, which is what the old code effectively started from.
+  const bestImageIndex =
+    Number.isInteger(parsed.bestImageIndex) &&
+    parsed.bestImageIndex >= 0 &&
+    parsed.bestImageIndex < opts.imageUrls.length
+      ? parsed.bestImageIndex
+      : 0;
+
   return {
     ...parsed,
     productNameEn: parsed.productNameEn.trim(),
     productNameHe: (parsed.productNameHe || "").trim(),
     confidence: parsed.confidence || "low",
     sourceUrls: Array.isArray(parsed.sourceUrls) ? parsed.sourceUrls : [],
-    suggestedImages: (Array.isArray(parsed.suggestedImages) ? parsed.suggestedImages : [])
-      .filter((s: any) => GENERATED_KINDS.includes(s?.kind))
-      .map((s: any) => ({
-        kind: s.kind as ImageKind,
-        seoNameHe: typeof s.seoNameHe === "string" ? s.seoNameHe.trim() : "",
-      })),
+    appearance: (parsed.appearance || "").trim(),
+    seoNameHe: (parsed.seoNameHe || "").trim(),
+    bestImageIndex,
+    usage: { durationMs: Date.now() - startedAt, tokens: readUsage(body) },
     // Taken from the tool results rather than from the model's prose: URLs a
     // model retypes are frequently subtly wrong, while these are the exact
     // strings the search tool returned.
@@ -529,40 +779,19 @@ const ENHANCE_PROMPT = [
  */
 export async function enhanceImage(opts: {
   apiKey: string;
-  model: string;
   imageModel: string;
-  imageDataUrl: string;
+  image: ImageInput;
   signal: AbortSignal;
-}): Promise<{ bytes: Buffer; prompt: string }> {
-  const body = await transport(
-    {
-      model: opts.model,
-      input: [
-        {
-          role: "user",
-          content: [
-            { type: "input_text", text: ENHANCE_PROMPT },
-            { type: "input_image", image_url: opts.imageDataUrl, detail: "high" },
-          ],
-        },
-      ],
-      tools: [
-        {
-          type: "image_generation",
-          model: opts.imageModel,
-          // Force editing: with "auto" the model sometimes invents a fresh image
-          // instead of working from the photo, which is exactly what must not
-          // happen when the point is to preserve the real product.
-          action: "edit",
-          size: "1024x1024",
-          quality: "high",
-        },
-      ],
-    },
-    { apiKey: opts.apiKey, signal: opts.signal }
-  );
+}): Promise<{ bytes: Buffer; prompt: string; usage: CallUsage }> {
+  const { bytes, usage } = await imageTransport({
+    apiKey: opts.apiKey,
+    model: opts.imageModel,
+    prompt: ENHANCE_PROMPT,
+    images: [opts.image],
+    signal: opts.signal,
+  });
 
-  return { bytes: readGeneratedImage(body), prompt: ENHANCE_PROMPT };
+  return { bytes, prompt: ENHANCE_PROMPT, usage };
 }
 
 // ---------------------------------------------------------------------------
@@ -581,69 +810,55 @@ export async function enhanceImage(opts: {
  */
 export async function improveImageWithPrompt(opts: {
   apiKey: string;
-  model: string;
   imageModel: string;
-  imageDataUrl: string;
+  image: ImageInput;
   prompt: string;
   signal: AbortSignal;
-}): Promise<{ bytes: Buffer; prompt: string }> {
-  const body = await transport(
-    {
-      model: opts.model,
-      input: [
-        {
-          role: "user",
-          content: [
-            { type: "input_text", text: opts.prompt },
-            { type: "input_image", image_url: opts.imageDataUrl, detail: "high" },
-          ],
-        },
-      ],
-      tools: [
-        {
-          type: "image_generation",
-          model: opts.imageModel,
-          // Force editing the supplied photo rather than inventing a fresh one -
-          // the whole point is to change THIS image, not replace it.
-          action: "edit",
-          size: "1024x1024",
-          quality: "high",
-        },
-      ],
-    },
-    { apiKey: opts.apiKey, signal: opts.signal }
-  );
+}): Promise<{ bytes: Buffer; prompt: string; usage: CallUsage }> {
+  const { bytes, usage } = await imageTransport({
+    apiKey: opts.apiKey,
+    model: opts.imageModel,
+    prompt: opts.prompt,
+    images: [opts.image],
+    signal: opts.signal,
+  });
 
-  return { bytes: readGeneratedImage(body), prompt: opts.prompt };
+  return { bytes, prompt: opts.prompt, usage };
 }
 
 // ---------------------------------------------------------------------------
 // Stage 5 - generation
 // ---------------------------------------------------------------------------
 
+/**
+ * What each generated image shows.
+ *
+ * Three kinds, not seven. The old set had the research model choose between
+ * size charts, colour grids and installation sequences per product, which meant
+ * a lot of machinery deciding which specialised layout a product deserved - and
+ * those layouts are the ones image models render worst, being dense with small
+ * text. The listing wants product-in-use shots, lifestyle scenes and promotional
+ * banners; that is what these are.
+ *
+ * size/color/installation keep briefs only so the Record stays total - nothing in
+ * GENERATED_KINDS refers to them any more.
+ */
 const KIND_BRIEFS: Record<ImageKind, string> = {
   main: "A clean hero shot of the product on a plain background.",
   lifestyle:
-    "The product in a realistic Israeli home or workplace setting, in natural light, " +
-    "being used as intended, with a person only partially in frame if at all.",
+    "The product sitting naturally in a realistic Israeli home or workplace, in warm " +
+    "natural light, as part of the room rather than the subject of a catalogue shot. " +
+    "A person may be partially in frame. No text of any kind.",
   product_use:
     "A clear demonstration of the product performing its main task, close enough that " +
-    "what it does is immediately obvious.",
+    "what it does is immediately obvious. Hands may be in frame using it. No text.",
   feature:
-    "The product shown large and clearly, with a bold Hebrew headline across the top " +
-    "naming its single most important feature, and one or two small outlined callout " +
-    "labels placed beside the exact parts they describe.",
-  size:
-    "The product beside a familiar everyday object for scale, with a bold Hebrew " +
-    "headline across the top and small outlined labels giving the real dimensions.",
-  color:
-    "A tidy, evenly spaced row or grid of the product in the colour variants it is " +
-    "sold in, with a bold Hebrew headline across the top and a short Hebrew colour " +
-    "label under each variant.",
-  installation:
-    "A simple, uncluttered sequence of two to four numbered steps showing how the " +
-    "product is installed or set up, with a bold Hebrew headline across the top and " +
-    "one short Hebrew caption per step.",
+    "A promotional banner: the product shown large and clearly, a bold Hebrew headline " +
+    "across the top naming its single most compelling selling point, and one or two " +
+    "small outlined callout labels placed beside the exact parts they describe.",
+  size: "The product beside a familiar everyday object for scale.",
+  color: "A tidy row of the product in the colour variants it is sold in.",
+  installation: "A short numbered sequence showing how the product is set up.",
 };
 
 /**
@@ -680,19 +895,94 @@ const BANNER_STYLE = [
   "  watermarks of any kind.",
 ].join("\n");
 
-/** Builds the prompt for one generated marketing image. Exported for testing. */
+/**
+ * Angles to rotate through when a kind is generated more than once in a set.
+ *
+ * Without these, asking for three banners sends the same prompt three times and
+ * gets three near-copies - the brief, the style and the product are all
+ * identical, so only sampling noise separates them. Each entry steers one
+ * repeat somewhere genuinely different: another room, another task, another
+ * selling point. Indexed modulo length, so a set larger than the list wraps
+ * rather than falling back to sameness.
+ *
+ * The unused kinds keep a single entry so the Record stays total.
+ */
+const KIND_VARIATIONS: Record<ImageKind, string[]> = {
+  main: [""],
+  lifestyle: [
+    "Set the scene in a living room or lounge.",
+    "Set the scene in a kitchen or dining area.",
+    "Set the scene in a bedroom, bathroom or home office - whichever suits this product.",
+    "Set the scene outdoors, on a balcony, or in a garage or utility space.",
+  ],
+  product_use: [
+    "Show the product mid-task, framed close, from a natural over-the-shoulder angle.",
+    "Show a DIFFERENT task or a different part of the product being used, from a " +
+      "clearly different angle to the other images in this set.",
+    "Show the product being used from a low or side angle that reveals a part of " +
+      "it the other images do not.",
+  ],
+  feature: [
+    "Lead on the product's single strongest selling point.",
+    "Lead on a DIFFERENT selling point to the obvious one, with a different " +
+      "headline and different callout labels, and place the product differently " +
+      "in the frame.",
+    "Lead on a third, more specific selling point - a material, a capacity, a " +
+      "convenience detail - again with its own headline and its own composition.",
+  ],
+  size: [""],
+  color: [""],
+  installation: [""],
+};
+
+/** Everything research learned that helps the image model draw the right object. */
+export interface ProductContext {
+  productNameEn: string;
+  productNameHe: string;
+  brand: string;
+  modelCode: string;
+  /** The visual description research wrote. May be empty on older runs. */
+  appearance: string;
+}
+
+/**
+ * Builds the prompt for one generated marketing image. Exported for testing.
+ *
+ * Carries the research findings explicitly - name, brand, model code and the
+ * written appearance. When image calls went through a reasoning model, that model
+ * had the research in its context and could describe the product itself; calling
+ * gpt-image-2 directly means this prompt is the entire brief, so anything the
+ * image needs to be correct has to be stated here.
+ */
 export function buildGenerationPrompt(
   kind: ImageKind,
-  productNameEn: string,
-  productNameHe: string
+  product: ProductContext,
+  /** Which repeat of this kind within the set. 0 is the first. */
+  variant = 0
 ): string {
+  const variations = KIND_VARIATIONS[kind];
+  const variation = variations[variant % variations.length];
+
+  const identity = [
+    product.brand && `Brand: ${product.brand}`,
+    product.modelCode && `Model: ${product.modelCode}`,
+  ]
+    .filter(Boolean)
+    .join(". ");
+
   const lines = [
-    `Create a marketing image for an Israeli online store selling: ${productNameEn}.`,
+    `Create a marketing image for an Israeli online store selling: ${product.productNameEn}.`,
+    ...(identity ? [identity + "."] : []),
     "",
     `Image type: ${KIND_BRIEFS[kind]}`,
+    ...(variation ? [variation] : []),
+    "",
+    "THE PRODUCT - this is the actual item, reproduce it faithfully:",
+    product.appearance || `${product.productNameEn}, as shown in the reference photograph.`,
     "",
     "The product must look exactly like the one in the reference photograph - same",
-    "shape, colour, proportions, logos and details. Do not redesign it.",
+    "shape, colour, proportions, logos and details. Do not redesign it, do not",
+    "invent features it does not have, and do not add branding it does not carry.",
     "",
     "TEXT RULES - these are strict:",
     "- Every word you write must be in HEBREW. No English words, phrases or",
@@ -702,7 +992,7 @@ export function buildGenerationPrompt(
     "  Do not transliterate them into Hebrew letters.",
     "- Keep the headline to about 3-6 words and each callout label to 2-4 words.",
     "- Hebrew reads right to left - lay text out accordingly, and right-align it.",
-    `- If a product name is shown, use exactly: ${productNameHe}`,
+    `- If a product name is shown, use exactly: ${product.productNameHe}`,
     "- Prefer fewer words. Leaving a label out is better than writing one with",
     "  wrong or garbled text.",
   ];
@@ -726,47 +1016,24 @@ export function buildGenerationPrompt(
 /** Generates one new marketing image, seeded with a real photo of the product. */
 export async function generateMarketingImage(opts: {
   apiKey: string;
-  model: string;
   imageModel: string;
   kind: ImageKind;
-  productNameEn: string;
-  productNameHe: string;
-  referenceImageDataUrl: string;
+  /** Which repeat of this kind within the set, so repeats differ from each other. */
+  variant?: number;
+  product: ProductContext;
+  /** The reference photo research picked as the clearest view of the product. */
+  reference: ImageInput;
   signal: AbortSignal;
-}): Promise<{ bytes: Buffer; prompt: string }> {
-  const prompt = buildGenerationPrompt(
-    opts.kind,
-    opts.productNameEn,
-    opts.productNameHe
-  );
+}): Promise<{ bytes: Buffer; prompt: string; usage: CallUsage }> {
+  const prompt = buildGenerationPrompt(opts.kind, opts.product, opts.variant ?? 0);
 
-  const body = await transport(
-    {
-      model: opts.model,
-      input: [
-        {
-          role: "user",
-          content: [
-            { type: "input_text", text: prompt },
-            { type: "input_text", text: "Reference photograph of the actual product:" },
-            { type: "input_image", image_url: opts.referenceImageDataUrl, detail: "high" },
-          ],
-        },
-      ],
-      tools: [
-        {
-          type: "image_generation",
-          model: opts.imageModel,
-          // A new scene, not an edit of the reference - the reference is there
-          // for product fidelity, not as the canvas.
-          action: "generate",
-          size: "1024x1024",
-          quality: "high",
-        },
-      ],
-    },
-    { apiKey: opts.apiKey, signal: opts.signal }
-  );
+  const { bytes, usage } = await imageTransport({
+    apiKey: opts.apiKey,
+    model: opts.imageModel,
+    prompt,
+    images: [opts.reference],
+    signal: opts.signal,
+  });
 
-  return { bytes: readGeneratedImage(body), prompt };
+  return { bytes, prompt, usage };
 }

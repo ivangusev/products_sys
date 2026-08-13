@@ -16,7 +16,14 @@ export type ImageSource =
   | 'nanobanana'
   | 'nasbridge';
 
-/** What a generated image depicts. Null on images that are just the product. */
+/**
+ * What a generated image depicts. Null on images that are just the product.
+ *
+ * 'size', 'color' and 'installation' are no longer produced - the pipeline now
+ * makes one banner kind ('feature') rather than four specialised ones. They stay
+ * in the union because `kind` is a VARCHAR and rows written before the change
+ * still carry those values; KIND_LABELS still renders them.
+ */
 export type ImageKind =
   | 'main'
   | 'lifestyle'
@@ -26,14 +33,8 @@ export type ImageKind =
   | 'color'
   | 'installation';
 
-export const GENERATED_KINDS: ImageKind[] = [
-  'lifestyle',
-  'product_use',
-  'feature',
-  'size',
-  'color',
-  'installation',
-];
+/** The kinds the generate stage actually produces, in the order it makes them. */
+export const GENERATED_KINDS: ImageKind[] = ['feature', 'product_use', 'lifestyle'];
 
 export const KIND_LABELS: Record<ImageKind, string> = {
   main: 'Main',
@@ -93,6 +94,13 @@ export interface ProductImage {
    *  promptUsed so a prompt note only shows up on images someone deliberately
    *  improved, not every image the automatic pipeline touched. */
   userPrompt: string | null;
+  /** Wall-clock ms of the AI call that produced this image, including any
+   *  rate-limit retries. Null on uploads and on rows written before this was
+   *  recorded. */
+  durationMs: number | null;
+  /** total_tokens the AI call reported. Null when there was no AI call, or the
+   *  API returned no usage - which is not the same as 0. */
+  tokensUsed: number | null;
 
   // DEFERRED: no column yet
   qualityScore?: number;
@@ -207,6 +215,8 @@ export interface Product {
   titleHe: string;
   /** Null until the research stage runs. */
   research: ProductResearch | null;
+  /** Every token spent on this product across all runs, research included. */
+  tokensUsed: number;
   images: ProductImage[];
   createdAt: string;
   updatedAt: string;

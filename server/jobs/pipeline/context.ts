@@ -1,7 +1,24 @@
 import { JobStage, ImageKind, Product } from "../../../src/types.js";
 import { ImageDeliveryMode } from "../../../db/settings.js";
-import { ResearchResult, imageToDataUrl, imageToPublicUrl } from "../openai.js";
-import { DownloadedImage } from "../images.js";
+import {
+  ImageInput,
+  ResearchResult,
+  imageToDataUrl,
+  imageToPublicUrl,
+} from "../openai.js";
+import { DownloadedImage, readImageFile } from "../images.js";
+
+/**
+ * How many image calls one product may have in flight.
+ *
+ * Multiplies with JOB_CONCURRENCY in runner.ts - three products at four each is
+ * twelve concurrent requests, which is comfortably inside a normal image-model
+ * rate limit. Lower it if 429s start showing up in the logs despite the retries.
+ */
+export const IMAGE_CONCURRENCY = Math.max(
+  1,
+  Number(process.env.IMAGE_CONCURRENCY) || 4
+);
 
 // Shared plumbing for the six enrichment stages.
 //
@@ -66,13 +83,81 @@ export const newState = (): PipelineState => ({
 });
 
 /**
- * How a supplier image is addressed when sent to OpenAI, honouring the Image
+ * How a supplier image is addressed for the research call, honouring the Image
  * delivery mode setting: a public URL OpenAI fetches itself, or inline bytes.
+ *
+ * Research only. The image stages upload bytes to /v1/images/edits, which takes
+ * file parts and has no URL form - see supplierImageInput.
  */
 export function supplierImageUrl(ctx: PipelineContext, filename: string): string {
   return ctx.deliveryMode === "base64"
     ? imageToDataUrl(ctx.uploadsRoot, ctx.productId, filename)
     : imageToPublicUrl(ctx.productId, filename);
+}
+
+/** Reads a supplier image off disk as a multipart part for /v1/images/edits. */
+export function supplierImageInput(ctx: PipelineContext, filename: string): ImageInput {
+  return { bytes: readImageFile(ctx.productId, filename), filename };
+}
+
+/**
+ * The outcome of one worker slot.
+ *
+ * A nullable `error` rather than an ok/error discriminated union: this project
+ * compiles without `strict`, so narrowing a union on a boolean literal does not
+ * work and every read of `.error` would need a cast.
+ */
+export interface Settled<R> {
+  /** What the worker threw, or null if it succeeded. */
+  error: any;
+  /** Present only when error is null. */
+  value?: R;
+}
+
+/**
+ * Runs `worker` over `items` with at most `limit` in flight, preserving order.
+ *
+ * The image stages are almost entirely time spent waiting on OpenAI, so running
+ * them one at a time made a run take as long as the sum of every call. A cap
+ * rather than Promise.all because a product with twenty supplier photos would
+ * otherwise open twenty concurrent requests and invite rate limiting - and this
+ * runs inside a runner that is already processing several products at once.
+ *
+ * Never rejects: a worker that throws yields its error in the slot instead, so
+ * one failed image cannot abandon the others mid-flight. Callers unpack the
+ * results and decide what a failure means. AbortError is the exception - it
+ * means the job was stopped, and it propagates.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<Array<Settled<R>>> {
+  const results = new Array<Settled<R>>(items.length);
+  let next = 0;
+  let aborted: any = null;
+
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const index = next++;
+      if (index >= items.length || aborted) return;
+      try {
+        results[index] = { error: null, value: await worker(items[index], index) };
+      } catch (err: any) {
+        // A stop must halt the whole batch, not just this slot.
+        if (err?.name === "AbortError") {
+          aborted = err;
+          return;
+        }
+        results[index] = { error: err };
+      }
+    }
+  });
+
+  await Promise.all(runners);
+  if (aborted) throw aborted;
+
+  return results;
 }
 
 /**
@@ -88,11 +173,15 @@ export function productBaseName(product: Product): string {
   return product.titleHe.trim() || product.title.trim() || `product-${product.id}`;
 }
 
-/** Filename for a generated marketing image: the model's Hebrew SEO name. */
+/**
+ * Filename for a generated marketing image: the Hebrew SEO stem research wrote,
+ * suffixed with the kind so the several images of one product stay tellable
+ * apart in the media library.
+ */
 export function generatedBaseName(
   seoNameHe: string,
   kind: ImageKind,
   product: Product
 ): string {
-  return seoNameHe.trim() || `${productBaseName(product)}-${kind}`;
+  return `${seoNameHe.trim() || productBaseName(product)}-${kind}`;
 }

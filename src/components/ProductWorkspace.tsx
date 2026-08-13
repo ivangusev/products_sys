@@ -28,6 +28,8 @@ import {
   ChevronRight,
   Filter,
   Upload,
+  Clock,
+  Coins,
   X
 } from 'lucide-react';
 import {
@@ -299,6 +301,22 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     },
   };
 
+  /**
+   * "8.4s" / "1m 12s". Image calls run tens of seconds to minutes, so ms is
+   * noise and anything past a minute is easier read split.
+   */
+  const formatDuration = (ms: number): string => {
+    if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+    const seconds = Math.round(ms / 1000);
+    return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
+  };
+
+  /** "9,180" / "1.24M". Grouped, because these run to five and six figures. */
+  const formatTokens = (tokens: number): string =>
+    tokens >= 1_000_000
+      ? `${(tokens / 1_000_000).toFixed(2)}M`
+      : tokens.toLocaleString('en-US');
+
   const getSourceBadge = (source: ImageSource) => {
     const badge = BADGE_STYLES[source];
     if (!badge) return null;
@@ -339,6 +357,20 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                   </p>
                 )}
               </div>
+
+              {/* Everything this product has cost in AI tokens, across every run
+                  and including the research call. Read straight off the product
+                  row rather than summed from the images, so the research call -
+                  which produces no image - is not silently free. */}
+              {product.tokensUsed > 0 && (
+                <span
+                  className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-violet-50 text-violet-700 border border-violet-200 uppercase tracking-wider inline-flex items-center gap-1.5"
+                  title={`${product.tokensUsed.toLocaleString('en-US')} tokens used across all AI calls for this product`}
+                >
+                  <Coins className="w-2.5 h-2.5" />
+                  {formatTokens(product.tokensUsed)} tokens
+                </span>
+              )}
 
               {/* Live pipeline status, driven by the SSE job stream. */}
               {job?.status === 'running' || job?.status === 'queued' ? (
@@ -882,6 +914,32 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                         <p className="text-xs font-mono font-medium text-slate-800 break-all leading-tight">
                           {fileName}
                         </p>
+
+                        {/* What the AI call that produced this image cost, in
+                            time and tokens. Absent on plain uploads, and on rows
+                            written before these were recorded. */}
+                        {(img.durationMs !== null || img.tokensUsed !== null) && (
+                          <div className="flex items-center gap-2.5 pt-1 text-[10px] font-mono text-slate-500">
+                            {img.durationMs !== null && (
+                              <span
+                                className="inline-flex items-center gap-1"
+                                title="Wall-clock time of the AI call, including any rate-limit retries"
+                              >
+                                <Clock className="w-2.5 h-2.5 text-slate-400" />
+                                {formatDuration(img.durationMs)}
+                              </span>
+                            )}
+                            {img.tokensUsed !== null && (
+                              <span
+                                className="inline-flex items-center gap-1"
+                                title={`${img.tokensUsed.toLocaleString('en-US')} tokens`}
+                              >
+                                <Coins className="w-2.5 h-2.5 text-slate-400" />
+                                {formatTokens(img.tokensUsed)}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Provenance for harvested images. Always shown, never

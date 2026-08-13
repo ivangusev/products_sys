@@ -1,11 +1,13 @@
 import { enhanceImage } from "../openai.js";
 import { normalizeToSquare, removeImageFile } from "../images.js";
-import { addImage } from "../../../db/products.js";
+import { addImage, addProductTokens } from "../../../db/products.js";
 import {
+  IMAGE_CONCURRENCY,
   PipelineContext,
   PipelineState,
+  mapWithConcurrency,
   productBaseName,
-  supplierImageUrl,
+  supplierImageInput,
 } from "./context.js";
 
 // Stage 4 - improve the quality of the supplier photos and square them.
@@ -35,43 +37,60 @@ export async function runEnhance(
 
   if (pending.length === 0) return;
 
+  await ctx.checkCancelled();
   await ctx.setStage("enhance", 0, pending.length);
 
   const baseName = productBaseName(product);
+  let done = 0;
 
-  for (const [index, image] of pending.entries()) {
-    await ctx.checkCancelled();
-    await ctx.setStage("enhance", index + 1, pending.length);
+  // Concurrent rather than one at a time: a run is almost entirely waiting on
+  // OpenAI, so a product with eight photos took eight render times back to back.
+  const results = await mapWithConcurrency(
+    pending,
+    IMAGE_CONCURRENCY,
+    async (image) => {
+      let filename: string | null = null;
+      try {
+        const { bytes, prompt, usage } = await enhanceImage({
+          apiKey: ctx.apiKey,
+          imageModel: ctx.imageModel,
+          image: supplierImageInput(ctx, image.filename),
+          signal: ctx.signal,
+        });
 
-    let filename: string | null = null;
-    try {
-      const { bytes, prompt } = await enhanceImage({
-        apiKey: ctx.apiKey,
-        model: ctx.model,
-        imageModel: ctx.imageModel,
-        imageDataUrl: supplierImageUrl(ctx, image.filename),
-        signal: ctx.signal,
-      });
+        const result = await normalizeToSquare(bytes, ctx.productId, baseName);
+        filename = result.filename;
 
-      const result = await normalizeToSquare(bytes, ctx.productId, baseName);
-      filename = result.filename;
+        await addImage(ctx.productId, result.filename, {
+          source: "gpt_enhanced",
+          // A clean shot of the item itself, which is what a listing's main image is.
+          tags: ["main product"],
+          derivedFromId: image.id,
+          altHe: product.titleHe || null,
+          width: result.width,
+          height: result.height,
+          promptUsed: prompt,
+          durationMs: usage.durationMs,
+          tokensUsed: usage.tokens,
+        });
+        await addProductTokens(ctx.productId, usage.tokens);
+        state.counts.enhanced += 1;
+      } catch (err) {
+        if (filename) await removeImageFile(ctx.productId, filename);
+        throw err;
+      } finally {
+        // Progress counts completions, not starts: with several in flight the
+        // index of the one that just finished says nothing useful.
+        await ctx.setStage("enhance", ++done, pending.length);
+      }
+    }
+  );
 
-      await addImage(ctx.productId, result.filename, {
-        source: "gpt_enhanced",
-        // A clean shot of the item itself, which is what a listing's main image is.
-        tags: ["main product"],
-        derivedFromId: image.id,
-        altHe: product.titleHe || null,
-        width: result.width,
-        height: result.height,
-        promptUsed: prompt,
-      });
-      state.counts.enhanced += 1;
-    } catch (err: any) {
-      if (err?.name === "AbortError") throw err;
-      if (filename) await removeImageFile(ctx.productId, filename);
-      // Content policy refusals and transient errors are per-image; keep going.
-      ctx.note(`Could not enhance ${image.filename}: ${err.message}`);
+  // Content policy refusals and transient errors are per-image; the rest of the
+  // batch already ran, so just record what did not make it.
+  for (const [index, result] of results.entries()) {
+    if (result.error) {
+      ctx.note(`Could not enhance ${pending[index].filename}: ${result.error.message}`);
     }
   }
 }

@@ -15,13 +15,14 @@ import {
 // that keeping the product and list queries in sync by hand invites drift.
 const IMAGE_COLUMNS = `id, product_id, filename, source, kind, tags, derived_from_id,
                        origin_url, alt_he, width, height, prompt_used, user_prompt,
-                       in_final_set, created_at, updated_at`;
+                       duration_ms, tokens_used, in_final_set, created_at, updated_at`;
 
 interface ProductRow {
   id: number;
   title: string;
   title_he: string;
   research_json: unknown;
+  tokens_used: number | string;
   created_at: string;
   updated_at: string;
 }
@@ -40,6 +41,8 @@ interface ImageRow {
   height: number | null;
   prompt_used: string | null;
   user_prompt: string | null;
+  duration_ms: number | null;
+  tokens_used: number | null;
   in_final_set: number;
   created_at: string;
   updated_at: string;
@@ -80,6 +83,8 @@ const mapImage = (row: ImageRow): ProductImage => ({
   height: row.height,
   promptUsed: row.prompt_used,
   userPrompt: row.user_prompt,
+  durationMs: row.duration_ms,
+  tokensUsed: row.tokens_used,
   inFinalSet: Boolean(row.in_final_set),
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
@@ -106,6 +111,9 @@ const mapProduct = (row: ProductRow, images: ProductImage[]): Product => ({
   title: row.title,
   titleHe: row.title_he,
   research: parseResearch(row.research_json),
+  // BIGINT comes back as a string from mysql2 once it exceeds the safe integer
+  // range, and as a number below it. Normalise so the API always sends a number.
+  tokensUsed: Number(row.tokens_used) || 0,
   images,
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
@@ -113,7 +121,7 @@ const mapProduct = (row: ProductRow, images: ProductImage[]): Product => ({
 
 export async function listProducts(): Promise<Product[]> {
   const [productRows] = await pool.query<any[]>(
-    `SELECT id, title, title_he, research_json, created_at, updated_at
+    `SELECT id, title, title_he, research_json, tokens_used, created_at, updated_at
        FROM products ORDER BY created_at DESC, id DESC`
   );
   if (productRows.length === 0) return [];
@@ -144,7 +152,7 @@ export async function listProducts(): Promise<Product[]> {
 
 export async function getProduct(id: number): Promise<Product | null> {
   const [productRows] = await pool.query<any[]>(
-    `SELECT id, title, title_he, research_json, created_at, updated_at
+    `SELECT id, title, title_he, research_json, tokens_used, created_at, updated_at
        FROM products WHERE id = ?`,
     [id]
   );
@@ -214,6 +222,10 @@ export interface AddImageOptions {
   width?: number | null;
   height?: number | null;
   promptUsed?: string | null;
+  /** Wall-clock of the AI call that produced this image, including retries. */
+  durationMs?: number | null;
+  /** total_tokens the AI call reported. Null when it reported none. */
+  tokensUsed?: number | null;
 }
 
 export async function addImage(
@@ -229,8 +241,8 @@ export async function addImage(
   const [result] = await pool.query<any>(
     `INSERT INTO product_images
        (product_id, filename, source, kind, tags, derived_from_id, origin_url,
-        alt_he, width, height, prompt_used)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        alt_he, width, height, prompt_used, duration_ms, tokens_used)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       productId,
       filename,
@@ -243,6 +255,8 @@ export async function addImage(
       opts.width ?? null,
       opts.height ?? null,
       opts.promptUsed ?? null,
+      opts.durationMs ?? null,
+      opts.tokensUsed ?? null,
     ]
   );
   await touchProduct(productId);
@@ -294,6 +308,11 @@ export interface ImageImprovementUpdate {
    *  untouched raw upload has now been AI-edited). Undefined/null leaves the
    *  existing source alone. */
   source?: ImageSource | null;
+  /** Cost of the improve call. Replaces the previous values, matching
+   *  userPrompt: the row now describes the edit that produced what is on disk,
+   *  not the one before it. */
+  durationMs?: number | null;
+  tokensUsed?: number | null;
 }
 
 /**
@@ -310,6 +329,7 @@ export async function applyImageImprovement(
   const [result] = await pool.query<any>(
     `UPDATE product_images
         SET filename = ?, width = ?, height = ?, user_prompt = ?,
+            duration_ms = ?, tokens_used = ?,
             source = COALESCE(?, source), updated_at = CURRENT_TIMESTAMP(3)
       WHERE id = ? AND product_id = ?`,
     [
@@ -317,6 +337,8 @@ export async function applyImageImprovement(
       update.width,
       update.height,
       update.userPrompt,
+      update.durationMs ?? null,
+      update.tokensUsed ?? null,
       update.source ?? null,
       imageId,
       productId,
@@ -324,6 +346,26 @@ export async function applyImageImprovement(
   );
   if (result.affectedRows > 0) await touchProduct(productId);
   return result.affectedRows > 0;
+}
+
+/**
+ * Adds to the product's running token total.
+ *
+ * Incremented in SQL rather than read-modify-written in JS: image calls now run
+ * concurrently, so several of these land at once and a read-then-write would
+ * lose counts. Also bumps updated_at, so no separate touchProduct is needed.
+ */
+export async function addProductTokens(
+  productId: number,
+  tokens: number | null
+): Promise<void> {
+  if (!tokens || tokens <= 0) return;
+  await pool.query(
+    `UPDATE products
+        SET tokens_used = tokens_used + ?, updated_at = CURRENT_TIMESTAMP(3)
+      WHERE id = ?`,
+    [tokens, productId]
+  );
 }
 
 /**
