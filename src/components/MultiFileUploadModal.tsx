@@ -1,7 +1,10 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { X, Upload, Trash2, Plus, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
-import { Product } from '../types';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { X, Upload, Trash2, Plus, Loader2, CheckCircle2, AlertCircle, Hash } from 'lucide-react';
+import { Product, ProductSummary } from '../types';
 import { setSuppressFullReload } from '../lib/hmrUploadGuard';
+// Supplier images are named after the product id ("95 (3).png"), which is what
+// decides the id of the product this upload creates. See supplierFilename.ts.
+import { parseProductIdFromFilename, resolveProductId } from '../lib/supplierFilename';
 
 interface MultiFileUploadModalProps {
   isOpen: boolean;
@@ -77,6 +80,21 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
   // The product row created by the first attempt in 'create_product' mode, kept
   // around so a retry re-targets it instead of creating another one each time.
   const [createdProductId, setCreatedProductId] = useState<number | null>(null);
+  // The product already occupying the id these filenames point at, if any.
+  const [existingProduct, setExistingProduct] = useState<ProductSummary | null>(null);
+  const [isCheckingId, setIsCheckingId] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
+
+  const isCreate = mode === 'create_product';
+
+  // Which product these files belong to, read out of their names. Only
+  // meaningful when creating - adding images to an open product uploads into
+  // that product whatever the files happen to be called.
+  const resolution = useMemo(
+    () => resolveProductId(items.map((item) => item.file.name)),
+    [items]
+  );
+  const detectedId = isCreate && resolution.status === 'ok' ? resolution.productId : null;
 
   // Dev-only: a stray file-watcher reload must not abort uploads or wipe the
   // selected file list while this modal is open. See hmrUploadGuard.ts.
@@ -84,6 +102,44 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
     setSuppressFullReload(isOpen);
     return () => setSuppressFullReload(false);
   }, [isOpen]);
+
+  // Ask the server whether that id is taken, as soon as the files are chosen -
+  // the point is to warn before a long upload, not after it.
+  useEffect(() => {
+    // Nothing to check until the batch resolves to a single id. A retry
+    // re-targets the product this modal created moments ago, which exists by
+    // definition and is not a clash.
+    if (detectedId === null || detectedId === createdProductId) {
+      setExistingProduct(null);
+      setCheckFailed(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsCheckingId(true);
+    setCheckFailed(false);
+
+    fetch(`/api/products/${detectedId}/exists`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        setExistingProduct(data.success && data.exists ? data.product : null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        // A check that did not run is not a free id. Say so and let the upload
+        // proceed - POST /api/products still 409s on the duplicate key.
+        setExistingProduct(null);
+        setCheckFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setIsCheckingId(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [detectedId, createdProductId]);
 
   if (!isOpen) return null;
 
@@ -94,7 +150,29 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
     setItems([]);
     setErrorMsg(null);
     setCreatedProductId(null);
+    setExistingProduct(null);
+    setCheckFailed(false);
   };
+
+  // Why this batch cannot be uploaded, or null when it can. Only 'create_product'
+  // takes an id from the filenames, so only it can be blocked by them.
+  type Blocker =
+    | { kind: 'no_id' }
+    | { kind: 'conflict'; ids: number[] }
+    | { kind: 'exists'; product: ProductSummary };
+
+  const blocker: Blocker | null =
+    !isCreate || items.length === 0
+      ? null
+      : resolution.status === 'none'
+      ? { kind: 'no_id' }
+      : resolution.status === 'conflict'
+      ? { kind: 'conflict', ids: resolution.ids }
+      : existingProduct
+      ? { kind: 'exists', product: existingProduct }
+      : null;
+
+  const canUpload = items.length > 0 && !isUploading && !isCheckingId && !blocker;
 
   const handleClose = async () => {
     if (isUploading) return;
@@ -169,6 +247,8 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
       setErrorMsg('Please select at least one image file.');
       return;
     }
+    // The submit button is disabled while blocked, but Enter in the form is not.
+    if (blocker || isCheckingId) return;
 
     setIsUploading(true);
     setErrorMsg(null);
@@ -176,21 +256,39 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
     try {
       // A product is created by uploading images. It has no id - and therefore no
       // uploads/<id> folder - until the row exists, so insert the bare product
-      // first and upload into it. At this stage a product is nothing but an id,
-      // so the request carries no body. Reuse the id from a prior attempt on
-      // retry rather than creating a second product.
+      // first and upload into it. Reuse the id from a prior attempt on retry
+      // rather than creating a second product.
       //
       // The mode decides where the files go, and nothing else does. targetProduct
       // is whichever product happens to be open, which the parent passes in both
       // modes - so consulting it here at all meant "New product" silently uploaded
       // into the open product instead of creating one, whenever a product was open.
-      let productId =
-        mode === 'create_product' ? createdProductId ?? undefined : targetProduct?.id;
+      //
+      // The id itself is no longer the database's to choose when creating: it
+      // comes from the supplier's filenames, so uploads/95/ holds product 95 and
+      // re-importing the same folder collides instead of quietly making a
+      // second copy of the product.
+      let productId = isCreate ? createdProductId ?? detectedId ?? undefined : targetProduct?.id;
 
-      if (mode === 'create_product' && !productId) {
-        const res = await fetch('/api/products', { method: 'POST' });
+      if (isCreate && !createdProductId) {
+        const res = await fetch('/api/products', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: detectedId }),
+        });
         const data = await res.json();
         if (!data.success || !data.product) {
+          // 409 means the id got taken between the pre-flight check and now
+          // (another tab, or a check that never ran). Pull the product in so the
+          // user sees which one it clashes with, not just a sentence.
+          if (res.status === 409 && detectedId !== null) {
+            await fetch(`/api/products/${detectedId}/exists`)
+              .then((r) => r.json())
+              .then((d) => {
+                if (d.success && d.exists) setExistingProduct(d.product);
+              })
+              .catch(() => {});
+          }
           setErrorMsg(data.error || 'Failed to create product.');
           setIsUploading(false);
           return;
@@ -258,9 +356,10 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
     }
   };
 
-  const isCreate = mode === 'create_product';
   const modalTitle = isCreate
-    ? 'Import New Product via Supplier Images'
+    ? detectedId !== null
+      ? `Import Product #${detectedId} via Supplier Images`
+      : 'Import New Product via Supplier Images'
     : `Upload Images for ${targetProduct?.title?.trim() || `Product #${targetProduct?.id}`}`;
 
   return (
@@ -331,7 +430,111 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
             <p className="text-[11px] text-slate-400 mt-1">
               Supports JPG, PNG, WEBP (Select multiple images)
             </p>
+            {isCreate && (
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Named after the product id — “95.png”, “95 (3).png”
+              </p>
+            )}
           </div>
+
+          {/* Which product these filenames point at. The id is read from the
+              names ("95 (3).png" -> product 95), so the user has to be able to
+              see what was read before committing to an upload. */}
+          {isCreate && items.length > 0 && (
+            <>
+              {isCheckingId && (
+                <div className="p-3 bg-slate-50 border border-slate-200 text-slate-600 text-xs rounded-xl flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  Checking whether product #{detectedId} already exists…
+                </div>
+              )}
+
+              {!isCheckingId && blocker?.kind === 'exists' && (
+                <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                    <div className="min-w-0">
+                      <p className="font-semibold">
+                        Product #{blocker.product.id} already exists.
+                      </p>
+                      <p className="mt-0.5 text-red-600/90">
+                        These filenames belong to a product that is already in the
+                        catalog, so importing them again would duplicate it. Open
+                        that product and use “Upload Images” if you meant to add
+                        to it.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-2 flex items-center gap-2 p-2 bg-white/70 border border-red-200 rounded-lg">
+                    {blocker.product.coverImage ? (
+                      <img
+                        src={blocker.product.coverImage.thumbUrl}
+                        alt=""
+                        className="w-8 h-8 object-cover rounded-md border border-red-200 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded-md border border-red-200 bg-red-100/60 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-medium text-slate-800 truncate">
+                        {blocker.product.title?.trim() ||
+                          blocker.product.titleHe?.trim() ||
+                          'Untitled product'}
+                      </p>
+                      <p className="text-[10px] text-slate-500">
+                        {blocker.product.imageCount} image
+                        {blocker.product.imageCount === 1 ? '' : 's'} already uploaded
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {blocker?.kind === 'conflict' && (
+                <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                  <div>
+                    <p className="font-semibold">
+                      These files name {blocker.ids.length} different products (
+                      {blocker.ids.map((id) => `#${id}`).join(', ')}).
+                    </p>
+                    <p className="mt-0.5 text-amber-700/90">
+                      One import creates one product. Upload each product’s images
+                      separately.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {blocker?.kind === 'no_id' && (
+                <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                  <div>
+                    <p className="font-semibold">No product id in these filenames.</p>
+                    <p className="mt-0.5 text-amber-700/90">
+                      Supplier images are named after the product id — “95.png” or
+                      “95 (3).png”. At least one file in the batch has to be.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {!isCheckingId && !blocker && detectedId !== null && (
+                <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-px" />
+                  <div>
+                    <p className="font-semibold">Will be imported as product #{detectedId}.</p>
+                    <p className="mt-0.5 text-emerald-700/90">
+                      {checkFailed
+                        ? 'That id looks free, but the check could not reach the server — the upload will be refused if it turns out to be taken.'
+                        : 'That id is free. All selected files land on this product.'}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
 
           {/* Error Banner */}
           {errorMsg && (
@@ -374,9 +577,33 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
                         <p className="text-[11px] font-medium text-slate-800 truncate">
                           {item.file.name}
                         </p>
-                        <span className="text-[10px] text-slate-400 shrink-0">
-                          {(item.file.size / 1024).toFixed(0)} KB
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {/* Per file, so a name the rule does not recognise is
+                              visible at a glance rather than only in the banner. */}
+                          {isCreate &&
+                            (() => {
+                              const fileId = parseProductIdFromFilename(item.file.name);
+                              return fileId === null ? (
+                                <span className="text-[10px] text-slate-400 border border-slate-200 rounded px-1 py-px">
+                                  no id
+                                </span>
+                              ) : (
+                                <span
+                                  className={`text-[10px] font-semibold rounded px-1 py-px flex items-center border ${
+                                    detectedId !== null && fileId !== detectedId
+                                      ? 'text-amber-700 bg-amber-50 border-amber-200'
+                                      : 'text-indigo-700 bg-indigo-50 border-indigo-200'
+                                  }`}
+                                >
+                                  <Hash className="w-2.5 h-2.5" />
+                                  {fileId}
+                                </span>
+                              );
+                            })()}
+                          <span className="text-[10px] text-slate-400">
+                            {(item.file.size / 1024).toFixed(0)} KB
+                          </span>
+                        </div>
                       </div>
 
                       {/* Progress bar */}
@@ -440,9 +667,18 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
 
             <button
               type="submit"
-              disabled={isUploading || items.length === 0}
+              disabled={!canUpload}
+              title={
+                blocker?.kind === 'exists'
+                  ? `Product #${blocker.product.id} already exists`
+                  : blocker?.kind === 'conflict'
+                  ? 'These files belong to more than one product'
+                  : blocker?.kind === 'no_id'
+                  ? 'No product id found in these filenames'
+                  : undefined
+              }
               className={`px-5 py-2 text-xs font-semibold text-white rounded-xl transition-colors shadow-xs flex items-center gap-2 disabled:opacity-50 ${
-                items.length > 0 && !isUploading
+                canUpload
                   ? 'bg-indigo-600 hover:bg-indigo-700 animate-glow-pulse'
                   : 'bg-slate-900 hover:bg-slate-800'
               }`}
@@ -458,7 +694,9 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
                   {errorMsg
                     ? 'Retry'
                     : isCreate
-                    ? `Upload & Create Product (${items.length})`
+                    ? detectedId !== null && !blocker
+                      ? `Upload & Create Product #${detectedId} (${items.length})`
+                      : `Upload & Create Product (${items.length})`
                     : `Upload Images (${items.length})`}
                 </>
               )}

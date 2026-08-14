@@ -8,6 +8,7 @@ import { assertDbReachable, dbConfig } from "./db/pool.js";
 import {
   listProducts,
   getProduct,
+  getProductSummary,
   productExists,
   createProduct,
   addImage,
@@ -52,9 +53,11 @@ import {
 } from "./server/jobs/images.js";
 import { getThumbnail, removeThumbnail } from "./server/thumbnails.js";
 
-const parseId = (value: string): number | null => {
+// Accepts a number as well as a string: ids arrive both from the URL and, for
+// supplier-named imports, from a JSON body.
+const parseId = (value: string | number): number | null => {
   const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
 };
 
 /**
@@ -189,14 +192,50 @@ async function startServer() {
     }
   });
 
-  // 3. Create product. A product is created when the user uploads images, and at
-  // this stage it is nothing but an id - the body is intentionally ignored.
-  app.post("/api/products", async (_req, res) => {
+  // 2b. Does this product id exist? The upload modal asks before it uploads, so
+  // an import of a supplier folder that is already in the catalog can be refused
+  // with a warning naming the clashing product rather than a bare id. Answers
+  // from the summary query - no image rows - because this runs on every file drop.
+  app.get("/api/products/:id/exists", async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: "Invalid product id" });
+
     try {
-      const id = await createProduct();
+      const product = await getProductSummary(id);
+      res.json({ success: true, exists: product !== null, product });
+    } catch (err: any) {
+      console.error("Failed to check product:", err);
+      res.status(500).json({ success: false, error: "Failed to check product" });
+    }
+  });
+
+  // 3. Create product. A product is created when the user uploads images, and at
+  // this stage it is nothing but an id.
+  //
+  // `id` is optional and comes from the supplier's filenames ("95 (3).png" ->
+  // product 95); without it AUTO_INCREMENT picks one. The modal has already
+  // checked the id is free, but that check and this insert are not one atomic
+  // step - two tabs importing the same folder would both pass it - so the
+  // duplicate key is what actually enforces it, and 409 is the real answer.
+  app.post("/api/products", async (req, res) => {
+    const requestedId = req.body?.id === undefined || req.body?.id === null
+      ? null
+      : parseId(req.body.id);
+    if (req.body?.id !== undefined && req.body?.id !== null && !requestedId) {
+      return res.status(400).json({ success: false, error: "Invalid product id" });
+    }
+
+    try {
+      const id = await createProduct(requestedId);
       const product = await getProduct(id);
       res.json({ success: true, product });
     } catch (err: any) {
+      if (err.code === "ER_DUP_ENTRY") {
+        return res.status(409).json({
+          success: false,
+          error: `Product #${requestedId} already exists.`,
+        });
+      }
       console.error("Failed to create product:", err);
       res.status(500).json({ success: false, error: "Failed to create product" });
     }

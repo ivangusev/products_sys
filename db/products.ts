@@ -345,10 +345,26 @@ export async function productExists(id: number): Promise<boolean> {
   return rows.length > 0;
 }
 
-/** Creates a bare product row. There is nothing to set yet - a product is just an id. */
-export async function createProduct(): Promise<number> {
-  const [result] = await pool.query<any>("INSERT INTO products () VALUES ()");
-  return result.insertId as number;
+/**
+ * Creates a bare product row. There is nothing to set yet - a product is just an id.
+ *
+ * `id` is supplied when the import read one out of the supplier's filenames
+ * ("95 (3).png" -> product 95); omitted, AUTO_INCREMENT picks. An id that is
+ * already taken raises ER_DUP_ENTRY off the primary key, and that - not a
+ * preceding SELECT - is what makes "this product already exists" race-proof
+ * when two imports of the same supplier folder land at once.
+ *
+ * MariaDB moves the AUTO_INCREMENT counter past any explicit id above it, so
+ * hand-placed and generated ids cannot collide later either.
+ */
+export async function createProduct(id?: number | null): Promise<number> {
+  if (id == null) {
+    const [result] = await pool.query<any>("INSERT INTO products () VALUES ()");
+    return result.insertId as number;
+  }
+  // insertId is unreliable for an explicit key, so return what we asked for.
+  await pool.query("INSERT INTO products (id) VALUES (?)", [id]);
+  return id;
 }
 
 /** Everything the pipeline can record about an image it produced. */
