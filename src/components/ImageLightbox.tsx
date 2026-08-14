@@ -33,7 +33,10 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
 
   const handleCopyLink = async () => {
     try {
-      await navigator.clipboard.writeText(image.url);
+      // Absolute, not the stored relative path: a copied link is going somewhere
+      // else - a browser tab, a message, WooCommerce - where "/uploads/..." on
+      // its own resolves against the wrong host, or against nothing at all.
+      await navigator.clipboard.writeText(new URL(image.url, window.location.origin).href);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch (e) {
