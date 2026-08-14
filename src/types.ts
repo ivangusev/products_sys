@@ -148,7 +148,14 @@ export interface WooSyncStatus {
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
-/** The five stages of an enrichment run, in order. */
+/**
+ * The three stages of an enrichment run, in order.
+ *
+ * 'harvest' and 'normalize' collected images from web search and are gone, but
+ * finished job rows in the database still carry those stage names, so they stay
+ * listed here and keep their labels - dropping them would leave the history of
+ * older runs rendering a blank stage.
+ */
 export type JobStage =
   | 'research'
   | 'harvest'

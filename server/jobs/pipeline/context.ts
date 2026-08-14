@@ -5,8 +5,9 @@ import {
   ResearchResult,
   imageToDataUrl,
   imageToPublicUrl,
+  seoSuffixForKind,
 } from "../openai.js";
-import { DownloadedImage, readImageFile } from "../images.js";
+import { readImageFile } from "../images.js";
 
 /**
  * How many image calls one product may have in flight.
@@ -57,20 +58,11 @@ export interface PipelineContext {
   note: (message: string) => void;
 }
 
-/** A harvested candidate, carried in memory between harvest and normalize. */
-export interface Candidate extends DownloadedImage {
-  imageUrl: string;
-  sourceUrl: string;
-  caption: string;
-}
-
 /** Accumulated across the run. Each stage reads what earlier stages produced. */
 export interface PipelineState {
   research: ResearchResult | null;
-  candidates: Candidate[];
   /** How many rows each stage added, for the closing summary. */
   counts: {
-    webSourced: number;
     enhanced: number;
     generated: number;
   };
@@ -78,8 +70,7 @@ export interface PipelineState {
 
 export const newState = (): PipelineState => ({
   research: null,
-  candidates: [],
-  counts: { webSourced: 0, enhanced: 0, generated: 0 },
+  counts: { enhanced: 0, generated: 0 },
 });
 
 /**
@@ -174,14 +165,44 @@ export function productBaseName(product: Product): string {
 }
 
 /**
- * Filename for a generated marketing image: the Hebrew SEO stem research wrote,
- * suffixed with the kind so the several images of one product stay tellable
- * apart in the media library.
+ * Filename for a generated marketing image: an SEO stem describing that specific
+ * image, not just the product.
+ *
+ * Enhanced photos are versions of an upload and take the product name plainly, but
+ * a generated image is its own picture with its own subject - the product in a
+ * kitchen, the range of colours it comes in - and its filename says which, in
+ * Hebrew: `שואב-חלונות-במטבח.jpg`.
+ *
+ * Hyphenated rather than spaced, because a space becomes %20 in the URL
+ * WooCommerce serves and hyphens are what search engines read as word breaks.
  */
 export function generatedBaseName(
-  seoNameHe: string,
   kind: ImageKind,
+  /** Which repeat of this kind, so the second lifestyle shot is named for its own scene. */
+  variant: number,
   product: Product
 ): string {
-  return `${seoNameHe.trim() || productBaseName(product)}-${kind}`;
+  return `${seoSlug(productBaseName(product))}-${seoSuffixForKind(kind, variant)}`;
+}
+
+/**
+ * Turns a product name into a filename stem: whitespace to hyphens, and out go the
+ * characters that have to be percent-encoded in a URL or are simply illegal in a
+ * filename.
+ *
+ * Hebrew letters, Latin letters and digits all pass through untouched - brand names
+ * and model codes are part of what makes the name findable, so `שואב חלונות Bosch
+ * GlassVAC` becomes `שואב-חלונות-Bosch-GlassVAC`.
+ */
+export function seoSlug(name: string): string {
+  return (
+    name
+      .trim()
+      .replace(/[\\/:*?"<>|#%&{}$!'@+`=]/g, "")
+      .replace(/[\s_]+/g, "-")
+      // Collapse the runs of hyphens that stripping punctuation can leave behind,
+      // then drop any left stranded at either end.
+      .replace(/-{2,}/g, "-")
+      .replace(/^-+|-+$/g, "") || "product"
+  );
 }

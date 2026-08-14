@@ -464,34 +464,9 @@ function readStructuredOutput<T>(body: any): T {
   }
 }
 
-/** Image results returned by the web_search tool, when it was asked for images. */
-function readSearchImages(body: any): SearchImage[] {
-  if (!Array.isArray(body?.output)) return [];
-
-  const found: SearchImage[] = [];
-  for (const item of body.output) {
-    if (item?.type !== "web_search_call" || !Array.isArray(item.results)) continue;
-    for (const result of item.results) {
-      if (result?.type !== "image_result" || typeof result.image_url !== "string") continue;
-      found.push({
-        imageUrl: result.image_url,
-        sourceUrl: result.source_website_url || "",
-        caption: result.caption || "",
-      });
-    }
-  }
-  return found;
-}
-
 // ---------------------------------------------------------------------------
 // Stage 1 - research
 // ---------------------------------------------------------------------------
-
-export interface SearchImage {
-  imageUrl: string;
-  sourceUrl: string;
-  caption: string;
-}
 
 export interface ResearchResult {
   productNameEn: string;
@@ -520,8 +495,6 @@ export interface ResearchResult {
    * best position to say which one shows the product most clearly.
    */
   bestImageIndex: number;
-  /** Hebrew, hyphen-separated, no extension. The stem for generated filenames. */
-  seoNameHe: string;
   /**
    * The colour versions the model could actually SEE across the supplier photos,
    * in the order it saw them presented.
@@ -531,8 +504,6 @@ export interface ResearchResult {
    * here means the generate stage only has to ask whether the list is non-empty.
    */
   colorVariants: ColorVariant[];
-  /** Candidates named by the model, plus everything the search tool returned. */
-  candidateImages: SearchImage[];
   /**
    * What this call cost. Research runs web search over every supplier photo, so
    * it is not a rounding error against the image calls - and it produces no
@@ -542,23 +513,51 @@ export interface ResearchResult {
 }
 
 const RESEARCH_PROMPT = [
-  "You are cataloguing a product for an Israeli e-commerce store built on WooCommerce.",
+  "You are identifying a product for an Israeli e-commerce store built on WooCommerce.",
+  "The products are sourced from Chinese suppliers.",
   "",
   "The attached photographs are ALL the raw supplier images of ONE single product,",
   "shot from different angles and including any packaging or accessory shots.",
   "",
-  "Do this:",
-  "1. Examine EVERY photograph, not just the first. Read every legible detail across",
-  "   the whole set: brand marks, model numbers, barcodes, printed text on the item",
-  "   or its box, port layouts, button arrangements, connector types, materials,",
-  "   shape. A model number often appears on only one shot - the rating plate, the",
-  "   underside, or the packaging - so the decisive detail may be in the last image.",
-  "2. Combine what you learned from all of them into one identification.",
-  "3. Use web search to find this EXACT product online (manufacturer pages, retailer",
-  "   listings, marketplaces). Search with the brand and model you read off the item.",
-  "4. Report what you found.",
+  "YOUR MAIN TASK, in priority order: identify the exact product in the photographs,",
+  "find it for sale online, and give it a name in Hebrew. The other fields you return",
+  "are secondary - get the identification and the name right first.",
   "",
-  "Rules:",
+  "STEP 1 - READ THE PHOTOGRAPHS",
+  "Examine EVERY photograph, not just the first. Read every legible detail across the",
+  "whole set: brand marks, model numbers, printed text on the item or its box - in any",
+  "language, Chinese included - port layouts, button arrangements, connector types,",
+  "materials, shape. A model number often appears on only one shot: the rating plate,",
+  "the underside, or the packaging. The decisive detail may be in the last image.",
+  "Combine what you learn from all of them into ONE identification.",
+  "",
+  "STEP 2 - SEARCH FOR IT",
+  "You CANNOT search by image. Searching is text only, so turn what you saw into",
+  "written queries. Do not stop after one search - make several attempts and refine",
+  "the wording as you learn what works.",
+  "",
+  "Search these marketplaces FIRST, in this order: Alibaba, AliExpress, Amazon.",
+  "These products come from Chinese suppliers, so that is where they are most likely",
+  "listed. Manufacturer pages and other retailers are worth checking afterwards.",
+  "",
+  "Query strategy, most precise first:",
+  "- The model code on its own, if you could read one. This is the sharpest query",
+  "  available - try it before anything else.",
+  "- Brand plus model code.",
+  "- Brand plus product type.",
+  "- With no brand or model code: a precise description of the object - what it is,",
+  "  its category, its distinguishing features, its material and its form. Use Chinese",
+  "  search terms too if you could read Chinese text on the item or its box.",
+  "If a search comes back wrong or too broad, change the wording and search again.",
+  "",
+  "STEP 3 - VERIFY BEFORE YOU CLAIM A MATCH",
+  "A listing with a similar name is NOT the same product. Before you treat anything as",
+  "found, check that what the listing describes genuinely matches what you see in the",
+  "photographs: the same form, the same features, the same ports and controls, the same",
+  "materials. If it does not match, keep searching or report lower confidence. Never",
+  "settle for something merely similar and present it as the product.",
+  "",
+  "WHAT TO RETURN",
   "- productNameEn: concise retail-ready English name, at most 70 characters.",
   "  Describe the product itself - never the photo, background or lighting.",
   "- productNameHe: the name as an Israeli shopper would actually search for it.",
@@ -566,11 +565,18 @@ const RESEARCH_PROMPT = [
   "  units and measurements in their original Latin form - Israeli product listings",
   "  are written that way, e.g. 'מברגה Bosch GSR 18V-50'. Never transliterate a brand",
   "  into Hebrew letters, and never translate a model code.",
-  "- confidence: 'high' if you located this exact model online and are certain the",
-  "  item in the photos is the same one, 'medium' if you found the product family",
-  "  but not the exact variant, 'low' if the item is generic or unbranded and you",
-  "  could not confirm it. Report this honestly - it is recorded against the product",
-  "  so a human can tell how much to trust the result.",
+  "- NEVER return an empty name, in either language. If you found the product, base",
+  "  the name on what the real listings call it. If you did NOT find it, write the name",
+  "  yourself from the photographs alone - what the object is, plus its most obvious",
+  "  distinguishing features - and translate that into Hebrew. A descriptive name you",
+  "  composed is a valid answer; an empty name is not. Say so through confidence, not",
+  "  by leaving the field blank.",
+  "- confidence: 'high' if you located this exact model online AND verified against the",
+  "  photographs that it is the same item. 'medium' if you found the product family but",
+  "  not the exact variant, or could not fully verify the match. 'low' if you could not",
+  "  find it and named it from the photographs yourself. Report this honestly - it is",
+  "  recorded against the product so a human can tell how much to trust the result.",
+  "- searchQueryUsed: the queries you actually ran, best one first, separated by ' | '.",
   "- brand / modelCode: empty strings if genuinely not determinable.",
   "- appearance: 2-4 sentences in ENGLISH describing exactly what the product",
   "  physically looks like - its form, proportions, colours, materials, finish,",
@@ -584,10 +590,6 @@ const RESEARCH_PROMPT = [
   "  as the visual reference for newly generated marketing images, so pick the one",
   "  that best represents what the product actually looks like. The first photo is",
   "  index 0.",
-  "- seoNameHe: a search-engine-friendly file name in Hebrew for this product,",
-  "  hyphen-separated, no file extension, 3-7 words. Brand names and model codes",
-  "  stay in Latin script. Example for a Bosch window vacuum:",
-  "  שואב-חלונות-Bosch-GlassVAC",
   "- colorVariants: the colour versions of this product that are VISIBLE in the",
   "  photographs. Supplier sets often show one item in several finishes - either as",
   "  separate shots, or as a single composite picture with every colour side by side.",
@@ -614,7 +616,10 @@ const RESEARCH_SCHEMA = {
     brand: { type: "string" },
     modelCode: { type: "string" },
     confidence: { type: "string", enum: ["high", "medium", "low"] },
-    searchQueryUsed: { type: "string" },
+    searchQueryUsed: {
+      type: "string",
+      description: "Every query actually run, best first, separated by ' | '",
+    },
     sourceUrls: { type: "array", items: { type: "string" } },
     appearance: {
       type: "string",
@@ -627,10 +632,6 @@ const RESEARCH_SCHEMA = {
       description:
         "0-based index of the clearest, most complete supplied photograph, to " +
         "use as the visual reference for generated images",
-    },
-    seoNameHe: {
-      type: "string",
-      description: "Hebrew hyphen-separated SEO file name stem, no extension",
     },
     colorVariants: {
       type: "array",
@@ -665,7 +666,6 @@ const RESEARCH_SCHEMA = {
     "sourceUrls",
     "appearance",
     "bestImageIndex",
-    "seoNameHe",
     "colorVariants",
   ],
   additionalProperties: false,
@@ -717,12 +717,17 @@ function readColorVariants(raw: unknown, imageCount: number): ColorVariant[] {
 /**
  * Identifies the product and locates it online.
  *
- * Note what this is NOT: a reverse image search. No such API exists here. The
- * model reads the photographs, forms a text query from what it can see, and
- * searches with that. An unbranded generic item therefore searches on a
- * description rather than a model number, and the images that come back are
- * whatever matched that description - which is why harvested images are tagged
- * "web search" rather than presented as confirmed photos of this exact product.
+ * Note what this is NOT: a reverse image search. The web_search tool takes text
+ * queries only - it can return images, but it cannot be given one to look up. So
+ * the model reads the photographs, writes a query from what it can see, and
+ * searches with that. Identification therefore succeeds or fails on whether
+ * something legible or distinctive made it into the photos: a readable model code
+ * is found reliably, an unbranded generic item is searched on a description and
+ * may only ever be matched approximately. The prompt tells the model to say so
+ * through `confidence` rather than presenting a near-match as the real thing.
+ *
+ * Lifting that ceiling needs a real reverse-image lookup (Google Lens, Bing Visual
+ * Search, SerpApi) run before this call, with its findings passed in as text.
  */
 export async function researchProduct(opts: {
   apiKey: string;
@@ -748,16 +753,12 @@ export async function researchProduct(opts: {
           ],
         },
       ],
-      tools: [
-        {
-          type: "web_search",
-          // Image results are what make "collect the best images" possible at
-          // all - without this the tool returns prose and citations only.
-          search_content_types: ["image", "text"],
-          image_settings: { max_results: 8, caption: true },
-        },
-      ],
-      include: ["web_search_call.results"],
+      // Text results only. Image results used to be collected here and saved to
+      // the product as "web search" pictures, but those were only ever whatever
+      // matched the query rather than confirmed photos of this exact item, so the
+      // gallery is now supplier photos and generated images alone. Searching for
+      // text costs fewer tokens too.
+      tools: [{ type: "web_search" }],
       text: {
         format: {
           type: "json_schema",
@@ -770,7 +771,7 @@ export async function researchProduct(opts: {
     { apiKey: opts.apiKey, signal: opts.signal }
   );
 
-  const parsed = readStructuredOutput<Omit<ResearchResult, "candidateImages">>(body);
+  const parsed = readStructuredOutput<ResearchResult>(body);
 
   if (!parsed.productNameEn?.trim()) {
     throw new OpenAiError("OpenAI response did not include a product name");
@@ -793,14 +794,9 @@ export async function researchProduct(opts: {
     confidence: parsed.confidence || "low",
     sourceUrls: Array.isArray(parsed.sourceUrls) ? parsed.sourceUrls : [],
     appearance: (parsed.appearance || "").trim(),
-    seoNameHe: (parsed.seoNameHe || "").trim(),
     bestImageIndex,
     colorVariants: readColorVariants(parsed.colorVariants, opts.imageUrls.length),
     usage: { durationMs: Date.now() - startedAt, tokens: readUsage(body) },
-    // Taken from the tool results rather than from the model's prose: URLs a
-    // model retypes are frequently subtly wrong, while these are the exact
-    // strings the search tool returned.
-    candidateImages: readSearchImages(body),
   };
 }
 
@@ -1037,6 +1033,39 @@ const KIND_VARIATIONS: Record<ImageKind, string[]> = {
   color: [""],
   installation: [""],
 };
+
+/**
+ * A short Hebrew word describing what each generated image actually shows, used
+ * as the tail of its filename.
+ *
+ * Deliberately kept beside KIND_VARIATIONS and indexed identically: entry N here
+ * describes variation N there, so a lifestyle shot the prompt set in a kitchen is
+ * the one that ends up named "במטבח". Adding a variation without adding its word
+ * here would silently start naming images after the wrong scene.
+ *
+ * Hebrew rather than the internal English label, because these filenames are what
+ * WooCommerce serves to shoppers and to search engines, on a store whose customers
+ * read Hebrew - `שואב-חלונות-במטבח.jpg` says something to them and to Google that
+ * `...-product_use.jpg` does not.
+ */
+const KIND_VARIATION_SLUGS: Record<ImageKind, string[]> = {
+  main: ["ראשי"],
+  lifestyle: ["בסלון", "במטבח", "בחדר", "בחוץ"],
+  product_use: ["בשימוש", "בפעולה", "מבט-קרוב"],
+  feature: ["יתרונות", "תכונות", "מפרט"],
+  size: ["מידות"],
+  color: ["מגוון-צבעים"],
+  installation: ["התקנה"],
+};
+
+/**
+ * The Hebrew descriptor for one generated image, wrapping at the end of the list
+ * exactly as the variation it names does.
+ */
+export function seoSuffixForKind(kind: ImageKind, variant = 0): string {
+  const slugs = KIND_VARIATION_SLUGS[kind];
+  return slugs[variant % slugs.length];
+}
 
 /** Everything research learned that helps the image model draw the right object. */
 export interface ProductContext {

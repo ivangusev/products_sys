@@ -1,6 +1,4 @@
 import { runResearch } from "./research.js";
-import { runHarvest } from "./harvest.js";
-import { runNormalize } from "./normalize.js";
 import { runEnhance } from "./enhance.js";
 import { runGenerate } from "./generate.js";
 import { PipelineContext, PipelineState, newState } from "./context.js";
@@ -8,14 +6,19 @@ import { PipelineContext, PipelineState, newState } from "./context.js";
 export * from "./context.js";
 
 /**
- * The five stages in order.
+ * The three stages in order.
  *
- * Ordering is not arbitrary: research names the product and decides which
- * marketing images are worth making, harvest collects the web images before
- * normalize commits them, and generation goes last because it depends on the
- * Hebrew name that research produced.
+ * Ordering is not arbitrary: research identifies the product and names it, and
+ * both image stages depend on what it produced - enhancement needs the name for
+ * its filenames, generation needs the Hebrew name for its copy and the written
+ * appearance to draw from.
+ *
+ * There were five. Harvesting images from web search and committing them ran
+ * between research and enhancement; both are gone, because what search returned
+ * was whatever matched the query rather than confirmed photographs of this exact
+ * product, and a gallery of near-misses is worse than no gallery.
  */
-const STAGES = [runResearch, runHarvest, runNormalize, runEnhance, runGenerate] as const;
+const STAGES = [runResearch, runEnhance, runGenerate] as const;
 
 export interface PipelineOutcome {
   /** One-line summary of what the run produced, stored as the job result. */
@@ -49,11 +52,10 @@ export async function runPipeline(ctx: PipelineContext): Promise<PipelineOutcome
 }
 
 export function summarize(state: PipelineState): string {
-  const { webSourced, enhanced, generated } = state.counts;
+  const { enhanced, generated } = state.counts;
   const name = state.research?.productNameEn || "product";
 
   const parts = [
-    webSourced && `${webSourced} from web`,
     enhanced && `${enhanced} GPT-enhanced`,
     generated && `${generated} generated`,
   ].filter(Boolean);

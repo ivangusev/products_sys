@@ -230,7 +230,7 @@ export async function runGenerate(
         const result = await normalizeToSquare(
           bytes,
           ctx.productId,
-          generatedBaseName(research.seoNameHe, kind, product)
+          generatedBaseName(kind, variant, product)
         );
         filename = result.filename;
 
