@@ -28,13 +28,20 @@ import {
 // the machinery was buying variety in exactly the images least likely to come out
 // usable. A fixed mix of the three that reliably work is both simpler and better.
 //
-// One image sits outside that mix, and outside its budget: the colour grid,
-// added when research saw the product in more than one colour. It is not a menu
-// choice - a product either has colour versions or it does not, and when it
-// does, the numbered grid is the image a listing needs and no photograph in the
-// set provides. So it is governed by that fact alone: ENRICH_MAX_GENERATED=0
-// switches off the marketing mix and leaves the grid, and a product with one
-// colour never gets one however large the budget is.
+// Two images sit outside that mix and outside its budget, each because it is a
+// fixed part of a listing rather than a quantity to buy:
+//
+//   solution   the problem-to-solution banner. Exactly one per product, always.
+//              In the budget cycle it would be produced budget-divided-by-kinds
+//              times, so the default eight gave every product two of them.
+//
+//   color      the numbered colour grid, added when research saw the product in
+//              more than one colour. Not a menu choice - a product either has
+//              colour versions or it does not, and when it does this is the image
+//              a listing needs and no photograph in the set provides.
+//
+// So ENRICH_MAX_GENERATED=0 switches off the marketing mix and leaves both, and a
+// product with one colour never gets a grid however large the budget is.
 
 /**
  * Cost ceiling for the marketing mix. Override with ENRICH_MAX_GENERATED; 0
@@ -83,6 +90,22 @@ export interface PlannedImage {
   variant: number;
   /** Colour grid only: the variants to draw, in cell order. */
   colors?: ColorVariant[];
+}
+
+/**
+ * The problem-to-solution banner, or nothing.
+ *
+ * Exactly one per product, always - which is why it sits outside the budget cycle
+ * rather than in GENERATED_KINDS. In the cycle it would be produced as many times
+ * as the budget divided by the number of kinds, so the default budget of eight
+ * gave every product two of them.
+ *
+ * Nothing when the product already has one from an earlier run, so a re-run tops
+ * up what is missing instead of making a second.
+ */
+export function planSolutionBanner(existing: ImageKind[]): PlannedImage[] {
+  if (existing.includes("solution")) return [];
+  return [{ kind: "solution", variant: 0 }];
 }
 
 /**
@@ -159,7 +182,12 @@ export async function runGenerate(
   }
 
   const wanted = [
-    ...(hasHebrewName ? planRemaining(planKinds(MAX_GENERATED), existingKinds) : []),
+    ...(hasHebrewName
+      ? [
+          ...planSolutionBanner(existingKinds),
+          ...planRemaining(planKinds(MAX_GENERATED), existingKinds),
+        ]
+      : []),
     ...planColorGrid(research.colorVariants, existingKinds),
   ];
 

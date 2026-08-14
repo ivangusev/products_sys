@@ -64,9 +64,9 @@ export class OpenAiError extends Error {}
  * Reading it back off the image would mean an extra vision call per generated
  * image to re-learn what we specified.
  *
- * Only 'feature', 'product_use', 'lifestyle' and (conditionally) 'color' are
- * produced now; size/installation remain so old rows still resolve a tag. Keep
- * this in step with KIND_BRIEFS.
+ * Only 'feature', 'solution', 'product_use', 'lifestyle' and (conditionally)
+ * 'color' are produced now; size/installation remain so old rows still resolve a
+ * tag. Keep this in step with KIND_BRIEFS.
  *
  * 'color' is false: a colour grid carries nothing but cell numbers, which are
  * bare digits rather than copy, so none of the Hebrew banner styling applies to
@@ -77,6 +77,7 @@ const KIND_HAS_TEXT: Record<ImageKind, boolean> = {
   lifestyle: false,
   product_use: false,
   feature: true, // headline + callout labels
+  solution: true, // headline + subtitle + call-to-action button
   size: true,
   color: false,
   installation: true,
@@ -924,12 +925,18 @@ export async function improveImageWithPrompt(opts: {
 /**
  * What each generated image shows.
  *
- * Three fixed kinds, not seven. The old set had the research model choose
- * between size charts, colour grids and installation sequences per product,
+ * A fixed set, not a per-product choice. The old code had the research model pick
+ * between size charts, colour grids and installation sequences for each product,
  * which meant a lot of machinery deciding which specialised layout a product
  * deserved - and those layouts are the ones image models render worst, being
- * dense with small text. The listing wants product-in-use shots, lifestyle
- * scenes and promotional banners; that is what GENERATED_KINDS are.
+ * dense with small text. The listing wants product-in-use shots, lifestyle scenes
+ * and promotional banners; that is what GENERATED_KINDS are.
+ *
+ * Two of them are banners and they are not interchangeable. 'feature' is the spec
+ * banner - product centred on a flat background, callouts pointing at the parts
+ * that matter, aimed at someone already comparing models. 'solution' is the
+ * opposite pitch: a real photograph of the outcome, aimed at someone who has the
+ * problem but has not yet gone looking for a product. A listing wants both.
  *
  * 'color' is the one specialised layout that came back, on a different footing:
  * it is not chosen from a menu but produced only when research saw the product
@@ -953,6 +960,10 @@ const KIND_BRIEFS: Record<ImageKind, string> = {
     "A promotional banner: the product shown large and clearly, a bold Hebrew headline " +
     "across the top naming its single most compelling selling point, and one or two " +
     "small outlined callout labels placed beside the exact parts they describe.",
+  solution:
+    "A photographic lifestyle banner carrying a problem-to-solution message: a real " +
+    "scene of someone enjoying the result this product gives them, with a Hebrew " +
+    "headline naming that result, a short supporting line, and a call-to-action button.",
   size: "The product beside a familiar everyday object for scale.",
   color:
     "A numbered grid of identical shots of the product, one cell per colour it is " +
@@ -995,6 +1006,100 @@ const BANNER_STYLE = [
 ].join("\n");
 
 /**
+ * The house style for the problem-to-solution banner.
+ *
+ * The opposite construction to BANNER_STYLE, deliberately. That one is a product
+ * shot with copy added: flat background, item centred, the picture serving the
+ * text. This one is a photograph first - a real scene, filling the frame, with the
+ * copy laid into an empty part of it. The product is often small in frame or barely
+ * visible, because the subject is the outcome the customer gets rather than the
+ * object they buy.
+ *
+ * The message is what makes it work. The headline names the AFTER state and lets
+ * the problem be understood by implication - "smooth feet at home" tells you both
+ * what you get and what you currently put up with, without ever saying anything
+ * unpleasant. Naming the problem outright reads as an accusation on a product page,
+ * so the prompt is explicit that only the resolved state is shown and stated.
+ */
+const SOLUTION_BANNER_STYLE = [
+  "LAYOUT AND STYLE - follow these exactly, they are a house style:",
+  "",
+  "THE PHOTOGRAPH:",
+  "- This is a PHOTOGRAPH first, not a graphic. A real, natural, warmly lit scene in",
+  "  a realistic home fills the ENTIRE frame, edge to edge. No flat colour panel, no",
+  "  studio backdrop, no cut-out product floating on a background.",
+  "- Show a person comfortably enjoying the RESULT this product gives them - relaxed,",
+  "  at ease, mid-moment, eyes often closed or gaze soft. The product is present, in",
+  "  use or resting naturally to hand, but it does not have to dominate: the feeling",
+  "  is the subject.",
+  "- Composition: the person sits in the RIGHT half of the frame. The LEFT half is the",
+  "  calmer, emptier part of the room, and all text goes there. Never place text over",
+  "  the person's face or over the product.",
+  "- Legibility: lay a soft dark gradient over the upper LEFT of the photograph,",
+  "  deepest in the top-left corner and fading away to nothing by the middle of the",
+  "  image and again towards the bottom. It must read as shadow falling across a",
+  "  photograph - never as a solid box, panel, rectangle or hard edge.",
+  "",
+  "THE TEXT BLOCK - all of it in the left half, over the darkened area:",
+  "- The headline and the supporting line share ONE common right-hand edge, at about",
+  "  three-fifths of the way across the image from the left. Hebrew reads right to",
+  "  left, so both are flush to that right edge and run leftwards.",
+  "- 1. HEADLINE: 3-6 Hebrew words broken across exactly TWO lines, starting near the",
+  "     top of the image. Very large and heavy - by far the biggest thing in the",
+  "     picture, each line roughly a twelfth of the image height. Tight line spacing,",
+  "     the two lines sitting close together. Warm off-white cream, close to #F2EDE7.",
+  "- 2. SUPPORTING LINE: one short Hebrew line directly beneath the headline, ending",
+  "     in a full stop. Regular weight, much smaller than the headline - roughly a",
+  "     third of its size - in the same cream, flush to the same right edge.",
+  "- 3. CALL-TO-ACTION BUTTON, below the supporting line and set well to the LEFT of",
+  "     it, near the left edge of the image rather than under the text's right edge:",
+  "     a rectangular OUTLINE only - a thin cream border, corners square or barely",
+  "     rounded, completely transparent inside so the photograph shows through. Never",
+  "     filled with colour. Inside it, centred, the Hebrew words 'קנה עכשיו' in the",
+  "     same cream at the supporting line's size and weight, with generous space",
+  "     between the words and the border.",
+  "- 4. ARROW: ONE thin, hand-drawn, gently curving arrow in the same cream. It starts",
+  "     just below the LEFT end of the supporting line, curves down and to the left,",
+  "     and its single arrowhead points at the right-hand side of the button. Thin",
+  "     line, no thicker than the button's border. One arrow only - no other arrows,",
+  "     lines, flourishes or decoration anywhere in the image.",
+  "",
+  "TYPOGRAPHY AND COLOUR:",
+  "- ONE clean, modern, geometric Hebrew sans-serif for every word in the image. The",
+  "  headline is heavy; the supporting line and the button label are regular weight.",
+  "  No script, serif, handwritten or decorative lettering, no outlines, no embossing,",
+  "  no drop shadows on the letters.",
+  "- Every piece of text, the arrow and the button border are the SAME warm off-white",
+  "  cream. Nothing else is coloured - no burgundy, no blue, no gold, no accent tint,",
+  "  no second text colour anywhere.",
+  "- The rest of the palette is the scene's own soft, warm, natural neutrals, plus the",
+  "  product's real colours. Keep the whole image calm and low in contrast apart from",
+  "  the cream text against the darkened corner.",
+  "- No logos, badges, price tags, discount flashes, star ratings, seals, borders or",
+  "  watermarks of any kind.",
+].join("\n");
+
+/**
+ * What the copy on a problem-to-solution banner has to say.
+ *
+ * Separate from the layout above because it governs the writing rather than the
+ * picture, and it is the half that decides whether the banner sells anything.
+ */
+const SOLUTION_MESSAGE = [
+  "THE MESSAGE - this banner has to tell a problem-to-solution story:",
+  "- Work out what everyday frustration this product removes, then show and name only",
+  "  the resolved state - the after, never the before.",
+  "- The headline is the RESULT the customer gets, in their own words, not a product",
+  "  specification and not a feature list. Something a person would actually want,",
+  "  phrased so the problem it ends is understood without being spelled out.",
+  "- The supporting line says how the product delivers that result - the reassuring",
+  "  detail that makes the promise believable. One short line, no more.",
+  "- Never show or describe the problem itself: no discomfort, no mess, no damage, no",
+  "  before-and-after split, no unhappy person, no red crosses, warning signs or",
+  "  prohibition symbols anywhere in the image.",
+].join("\n");
+
+/**
  * Angles to rotate through when a kind is generated more than once in a set.
  *
  * Without these, asking for three banners sends the same prompt three times and
@@ -1020,6 +1125,12 @@ const KIND_VARIATIONS: Record<ImageKind, string[]> = {
       "clearly different angle to the other images in this set.",
     "Show the product being used from a low or side angle that reveals a part of " +
       "it the other images do not.",
+  ],
+  // One entry only: exactly one of these is made per product, so there is never a
+  // repeat to steer somewhere different.
+  solution: [
+    "Lead on the single result the customer most wants from this product, in the " +
+      "room where they would most naturally enjoy it.",
   ],
   feature: [
     "Lead on the product's single strongest selling point.",
@@ -1053,6 +1164,7 @@ const KIND_VARIATION_SLUGS: Record<ImageKind, string[]> = {
   lifestyle: ["בסלון", "במטבח", "בחדר", "בחוץ"],
   product_use: ["בשימוש", "בפעולה", "מבט-קרוב"],
   feature: ["יתרונות", "תכונות", "מפרט"],
+  solution: ["הפתרון"],
   size: ["מידות"],
   color: ["מגוון-צבעים"],
   installation: ["התקנה"],
@@ -1217,14 +1329,19 @@ export function buildGenerationPrompt(
     "- The only exception is brand names, model codes and units (18V, 500ml, USB-C),",
     "  which stay in their original Latin form exactly as they appear on the product.",
     "  Do not transliterate them into Hebrew letters.",
-    "- Keep the headline to about 3-6 words and each callout label to 2-4 words.",
+    "- Keep the headline to about 3-6 words, and any other line of text to 2-5 words.",
     "- Hebrew reads right to left - lay text out accordingly, and right-align it.",
     `- If a product name is shown, use exactly: ${product.productNameHe}`,
     "- Prefer fewer words. Leaving a label out is better than writing one with",
     "  wrong or garbled text.",
   ];
 
-  if (KIND_HAS_TEXT[kind]) {
+  if (kind === "solution") {
+    // Its own treatment: a photograph carrying copy, rather than BANNER_STYLE's
+    // product-on-a-flat-background layout. The message comes first because it is
+    // what the picture has to be built around.
+    lines.push("", SOLUTION_MESSAGE, "", SOLUTION_BANNER_STYLE);
+  } else if (KIND_HAS_TEXT[kind]) {
     lines.push("", BANNER_STYLE);
   } else {
     // Scene images carry no copy, so they take the photographic treatment rather

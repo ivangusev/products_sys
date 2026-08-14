@@ -33,11 +33,19 @@ export type ImageKind =
   | 'lifestyle'
   | 'product_use'
   | 'feature'
+  /** Lifestyle photo carrying a problem-to-solution headline and a call to action. */
+  | 'solution'
   | 'size'
   | 'color'
   | 'installation';
 
-/** The kinds the generate stage actually produces, in the order it makes them. */
+/**
+ * The kinds the budgeted marketing mix cycles through, in the order it makes them.
+ *
+ * 'solution' is deliberately NOT here. It is made exactly once per product,
+ * outside this cycle - see planSolutionBanner. Adding it here would mean a budget
+ * of eight produced two of them.
+ */
 export const GENERATED_KINDS: ImageKind[] = ['feature', 'product_use', 'lifestyle'];
 
 export const KIND_LABELS: Record<ImageKind, string> = {
@@ -45,6 +53,7 @@ export const KIND_LABELS: Record<ImageKind, string> = {
   lifestyle: 'Lifestyle',
   product_use: 'In use',
   feature: 'Feature',
+  solution: 'Problem/Solution',
   size: 'Size',
   color: 'Colors',
   installation: 'Installation',
