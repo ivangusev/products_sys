@@ -15,9 +15,10 @@ import {
 
 // Every column the two selects need, in one place - the list is now long enough
 // that keeping the product and list queries in sync by hand invites drift.
-const IMAGE_COLUMNS = `id, product_id, filename, source, kind, tags, derived_from_id,
-                       origin_url, alt_he, width, height, prompt_used, user_prompt,
-                       duration_ms, tokens_used, in_final_set, created_at, updated_at`;
+const IMAGE_COLUMNS = `id, product_id, filename, poster_filename, source, kind, tags,
+                       derived_from_id, origin_url, alt_he, width, height, prompt_used,
+                       user_prompt, duration_ms, tokens_used, in_final_set,
+                       created_at, updated_at`;
 
 interface ProductRow {
   id: number;
@@ -33,6 +34,8 @@ interface ImageRow {
   id: number;
   product_id: number;
   filename: string;
+  /** The extracted key frame, on video rows. Null on images. */
+  poster_filename: string | null;
   source: ImageSource;
   kind: ImageKind | null;
   tags: unknown;
@@ -76,12 +79,32 @@ const imageUrl = (productId: number, filename: string) =>
 const imageThumbUrl = (productId: number, filename: string) =>
   `/thumbs/${productId}/${encodeURIComponent(filename)}`;
 
+/** Videos are the one source that is not an image file. Asked in one place. */
+const isVideoSource = (source: ImageSource) => source === "raw_video";
+
+/**
+ * Where the small square crop of a row comes from.
+ *
+ * For a video that is its extracted poster frame, never the video itself - the
+ * thumbnail route hands the file to sharp, which cannot decode an mp4. Empty
+ * when a video has no poster, so callers fall back to a placeholder rather than
+ * to `url`, which would put a video file in an <img>.
+ */
+const rowThumbUrl = (row: ImageRow): string => {
+  if (!isVideoSource(row.source)) return imageThumbUrl(row.product_id, row.filename);
+  return row.poster_filename ? imageThumbUrl(row.product_id, row.poster_filename) : "";
+};
+
 const mapImage = (row: ImageRow): ProductImage => ({
   id: row.id,
   productId: row.product_id,
   filename: row.filename,
   url: imageUrl(row.product_id, row.filename),
-  thumbUrl: imageThumbUrl(row.product_id, row.filename),
+  thumbUrl: rowThumbUrl(row),
+  isVideo: isVideoSource(row.source),
+  posterUrl: row.poster_filename
+    ? imageUrl(row.product_id, row.poster_filename)
+    : null,
   source: row.source,
   kind: row.kind,
   tags: parseTags(row.tags),
@@ -147,8 +170,12 @@ const COVER_JOIN = `
  * entire generation prompts, and at a thousand products that was megabytes of
  * JSON to render a thousand 48px thumbnails. The filename is enough - both URLs
  * are derived from it.
+ *
+ * The source and poster come along because a product whose only asset is a
+ * video gets a video cover, and the sidebar draws that from the poster frame.
  */
-const COVER_COLUMNS = `cover.id AS cov_id, cover.filename AS cov_filename`;
+const COVER_COLUMNS = `cover.id AS cov_id, cover.filename AS cov_filename,
+                       cover.source AS cov_source, cover.poster_filename AS cov_poster`;
 
 interface Counts {
   total: number;
@@ -168,7 +195,13 @@ const mapSummary = (row: any, counts: Counts, job: Job | null): ProductSummary =
       : {
           id: row.cov_id,
           url: imageUrl(row.id, row.cov_filename),
-          thumbUrl: imageThumbUrl(row.id, row.cov_filename),
+          thumbUrl: rowThumbUrl({
+            product_id: row.id,
+            filename: row.cov_filename,
+            poster_filename: row.cov_poster,
+            source: row.cov_source,
+          } as ImageRow),
+          isVideo: isVideoSource(row.cov_source),
         },
   imageCount: counts.total,
   finalSetCount: counts.final,
@@ -370,6 +403,8 @@ export async function createProduct(id?: number | null): Promise<number> {
 /** Everything the pipeline can record about an image it produced. */
 export interface AddImageOptions {
   source?: ImageSource;
+  /** The extracted key frame, on a 'raw_video' row. Never set on an image. */
+  posterFilename?: string | null;
   kind?: ImageKind | null;
   tags?: ImageTag[];
   derivedFromId?: number | null;
@@ -396,12 +431,13 @@ export async function addImage(
 
   const [result] = await pool.query<any>(
     `INSERT INTO product_images
-       (product_id, filename, source, kind, tags, derived_from_id, origin_url,
-        alt_he, width, height, prompt_used, duration_ms, tokens_used)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (product_id, filename, poster_filename, source, kind, tags, derived_from_id,
+        origin_url, alt_he, width, height, prompt_used, duration_ms, tokens_used)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       productId,
       filename,
+      opts.posterFilename ?? null,
       opts.source ?? "raw_supplier",
       opts.kind ?? null,
       opts.tags && opts.tags.length > 0 ? JSON.stringify(opts.tags) : null,

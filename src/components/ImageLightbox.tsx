@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Copy, Check, Download } from 'lucide-react';
+import { X, Copy, Check, Download, Film } from 'lucide-react';
 import { ProductImage } from '../types';
 
 interface ImageLightboxProps {
@@ -50,16 +50,38 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
         className="relative max-w-5xl w-full max-h-[90vh] flex flex-col items-center gap-3 animate-in fade-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Full Image */}
-        <img
-          src={image.url}
-          alt={fileName}
-          referrerPolicy="no-referrer"
-          className="max-w-full max-h-[75vh] object-contain rounded-xl shadow-2xl bg-white"
-        />
+        {/* The full asset. A video gets a real player rather than a still:
+            opening the lightbox is the only way to watch it, so it autoplays,
+            with controls so it can be scrubbed and paused. The poster shows
+            during the first frames' buffering, so the enlarged view matches the
+            card the user just clicked instead of flashing black.
+
+            key={image.id} is what stops one video's playback from continuing
+            into the next: without it React reuses the same <video> element and
+            only swaps its src, which several browsers ignore mid-playback. */}
+        {image.isVideo ? (
+          <video
+            key={image.id}
+            src={image.url}
+            poster={image.posterUrl ?? undefined}
+            controls
+            autoPlay
+            loop
+            playsInline
+            className="max-w-full max-h-[75vh] rounded-xl shadow-2xl bg-black"
+          />
+        ) : (
+          <img
+            src={image.url}
+            alt={fileName}
+            referrerPolicy="no-referrer"
+            className="max-w-full max-h-[75vh] object-contain rounded-xl shadow-2xl bg-white"
+          />
+        )}
 
         {/* Toolbar */}
         <div className="flex items-center gap-2 bg-slate-900/90 border border-slate-700/60 rounded-xl px-3 py-2 shadow-lg">
+          {image.isVideo && <Film className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
           <span className="text-xs font-mono text-slate-300 max-w-[40vw] truncate" title={fileName}>
             {fileName}
           </span>
@@ -69,7 +91,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
           <button
             onClick={handleCopyLink}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-white/10 hover:bg-white/20 rounded-lg transition-colors"
-            title="Copy link to image"
+            title={image.isVideo ? 'Copy link to video' : 'Copy link to image'}
           >
             {copied ? (
               <>
@@ -79,7 +101,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
             ) : (
               <>
                 <Copy className="w-3.5 h-3.5" />
-                Copy link to image
+                {image.isVideo ? 'Copy link to video' : 'Copy link to image'}
               </>
             )}
           </button>
@@ -87,7 +109,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
           <button
             onClick={() => onDownload(image.url, fileName)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-white/10 hover:bg-white/20 rounded-lg transition-colors"
-            title="Download image"
+            title={image.isVideo ? 'Download video' : 'Download image'}
           >
             <Download className="w-3.5 h-3.5" />
             Download

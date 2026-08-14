@@ -33,13 +33,15 @@ import {
   AlertCircle,
   RotateCw,
   X,
-  ArrowUp
+  ArrowUp,
+  Film
 } from 'lucide-react';
 import {
   Product,
   ProductImage,
   ImageSource,
   isJobActive,
+  isPipelineInput,
   KIND_LABELS,
   STAGE_LABELS,
 } from '../types';
@@ -83,7 +85,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'images' | 'specs' | 'woocommerce'>('images');
   const [imageFilter, setImageFilter] =
-    useState<'all' | 'final' | 'raw' | 'ai' | 'web' | 'nasbridge'>('all');
+    useState<'all' | 'final' | 'raw' | 'video' | 'ai' | 'web' | 'nasbridge'>('all');
   const [isZipping, setIsZipping] = useState(false);
   const [jobActionError, setJobActionError] = useState<string | null>(null);
 
@@ -233,7 +235,10 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   const FILTERS: Record<string, (img: ProductImage) => boolean> = {
     all: () => true,
     final: (img) => img.inFinalSet,
-    raw: (img) => img.source === 'raw_supplier',
+    // Everything the supplier sent, videos included - they are raw uploads, and
+    // the pill is about provenance, not file type. `video` is the subset.
+    raw: (img) => img.source === 'raw_supplier' || img.isVideo,
+    video: (img) => img.isVideo,
     ai: (img) =>
       img.source === 'gpt_enhanced' ||
       img.source === 'gpt_created' ||
@@ -246,7 +251,17 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
   const filteredImages = product.images.filter(FILTERS[imageFilter] ?? FILTERS.all);
 
-  const finalSetImages = product.images.filter((img) => img.inFinalSet && img.source !== 'raw_supplier');
+  // Raw supplier uploads, videos included, are never deliverables - the star is
+  // hidden on them, but the final set is also what the WooCommerce payload and
+  // the export packs are built from, so it is filtered rather than trusted.
+  const finalSetImages = product.images.filter(
+    (img) => img.inFinalSet && img.source !== 'raw_supplier' && !img.isVideo
+  );
+
+  // What the enrichment run has to work from. A product holding nothing but
+  // videos cannot be identified, enhanced or drawn from, so the Run button is
+  // gated on this rather than on the raw asset count.
+  const pipelineInputCount = product.images.filter(isPipelineInput).length;
 
   // Toggle Final Set inclusion for a specific image (raw supplier images excluded)
   const handleToggleFinalSet = async (imageId: number) => {
@@ -295,9 +310,12 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     setIsZipping(true);
     try {
       const zip = new JSZip();
-      // "Download All" still excludes supplier raw images — those are inputs to the
-      // pipeline, not deliverables, so they never belong in an export pack.
-      const imagesToDownload = onlyFinalSet ? finalSetImages : product.images.filter((img) => img.source !== 'raw_supplier');
+      // "Download All" still excludes the supplier's own uploads — raw photos and
+      // videos alike are inputs to the pipeline, not deliverables, so they never
+      // belong in an export pack.
+      const imagesToDownload = onlyFinalSet
+        ? finalSetImages
+        : product.images.filter((img) => img.source !== 'raw_supplier' && !img.isVideo);
       const folderName = `product_${product.id}_${onlyFinalSet ? 'FINAL_SET' : 'ALL_IMAGES'}`;
       const folder = zip.folder(folderName);
 
@@ -338,6 +356,15 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   // whole reason both are kept.
   const BADGE_STYLES: Record<ImageSource, { label: string; className: string }> = {
     raw_supplier: {
+      label: 'Supplier Raw',
+      className: 'bg-slate-800 text-slate-200',
+    },
+    // A video is a supplier upload like any raw photo, and reads as one: same
+    // badge, same filter pill, same exclusion from the export packs. What sets
+    // it apart is carried by the VIDEO tag and the play button on the poster,
+    // not by the provenance badge - which would otherwise be answering "where
+    // did this come from" with "it is a video".
+    raw_video: {
       label: 'Supplier Raw',
       className: 'bg-slate-800 text-slate-200',
     },
@@ -634,11 +661,11 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                     ) : (
                       <button
                         onClick={handleRun}
-                        disabled={product.images.length === 0}
+                        disabled={pipelineInputCount === 0}
                         className="px-2.5 py-0.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-md text-[10px] font-bold flex items-center gap-1 shadow-2xs transition-colors"
                         title={
-                          product.images.length === 0
-                            ? 'Upload an image first'
+                          pipelineInputCount === 0
+                            ? 'Upload a supplier photo first - videos are not processed by the pipeline'
                             : 'Identify the product, find it online, optimize every image ' +
                               'and generate new marketing images in Hebrew'
                         }
@@ -678,7 +705,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                       )}
                       <button
                         onClick={handleRun}
-                        disabled={isEnhancing || product.images.length === 0}
+                        disabled={isEnhancing || pipelineInputCount === 0}
                         className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
                           step2State === 'active'
                             ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-500 ring-offset-1 animate-pulse'
@@ -855,6 +882,19 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                 </button>
 
                 <button
+                  onClick={() => setImageFilter('video')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 ${
+                    imageFilter === 'video'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                  }`}
+                  title="Supplier videos. Excluded from the enrichment pipeline."
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  Videos ({countMatching('video')})
+                </button>
+
+                <button
                   onClick={() => setImageFilter('ai')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                     imageFilter === 'ai'
@@ -907,7 +947,10 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                   title="Download ZIP package containing all product images (excluding supplier raw images)"
                 >
                   <Download className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Download All ({product.images.filter(i => i.source !== 'raw_supplier').length})</span>
+                  <span>
+                    Download All (
+                    {product.images.filter((i) => i.source !== 'raw_supplier' && !i.isVideo).length})
+                  </span>
                 </button>
               </div>
 
@@ -917,7 +960,9 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
               {filteredImages.map((img, idx) => {
                 const isInFinal = img.inFinalSet;
-                const isRaw = img.source === 'raw_supplier';
+                // Videos are supplier uploads too, so they follow the raw rules:
+                // no final-set star, and no AI edit.
+                const isRaw = img.source === 'raw_supplier' || img.isVideo;
                 const fileName = getImageFileName(img);
 
                 return (
@@ -934,14 +979,47 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                         1600x1600, and cropping a product photo to fill a 4:3 box
                         is how you end up unable to see the item you are judging. */}
                     <div className="relative aspect-square bg-white overflow-hidden">
-                      <img
-                        src={img.url}
-                        alt={fileName}
-                        referrerPolicy="no-referrer"
-                        onClick={() => setLightboxTarget(img)}
-                        className="w-full h-full object-contain cursor-zoom-in"
-                        title="Click to view full image"
-                      />
+                      {/* A video shows the key frame ffmpeg pulled out of it at
+                          upload time - a still, so the grid stays a grid and
+                          twenty cards do not each hold a decoding video. The
+                          clip itself plays in the lightbox, on click. */}
+                      {img.isVideo ? (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxTarget(img)}
+                          className="w-full h-full relative bg-slate-900 group/play cursor-pointer"
+                          title="Click to play the video"
+                        >
+                          {img.posterUrl ? (
+                            <img
+                              src={img.posterUrl}
+                              alt={fileName}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-contain"
+                            />
+                          ) : (
+                            // ffmpeg was not available to extract a frame. The
+                            // video still plays; there is just nothing to show.
+                            <span className="w-full h-full flex items-center justify-center text-slate-500">
+                              <Film className="w-10 h-10" />
+                            </span>
+                          )}
+                          <span className="absolute inset-0 flex items-center justify-center bg-slate-900/20 group-hover/play:bg-slate-900/35 transition-colors">
+                            <span className="w-14 h-14 rounded-full bg-white/90 group-hover/play:bg-white flex items-center justify-center shadow-lg transition-transform group-hover/play:scale-105">
+                              <Play className="w-6 h-6 text-slate-900 fill-slate-900 ml-0.5" />
+                            </span>
+                          </span>
+                        </button>
+                      ) : (
+                        <img
+                          src={img.url}
+                          alt={fileName}
+                          referrerPolicy="no-referrer"
+                          onClick={() => setLightboxTarget(img)}
+                          className="w-full h-full object-contain cursor-zoom-in"
+                          title="Click to view full image"
+                        />
+                      )}
 
                       {/* Source Origin Badge */}
                       <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5">
@@ -977,7 +1055,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                       <div className="bg-slate-50 border border-slate-200/80 p-2.5 rounded-lg space-y-0.5">
                         <div className="flex items-baseline justify-between gap-2">
                           <span className="text-[10px] font-bold uppercase text-slate-400 tracking-wider block">
-                            Image File Name
+                            {img.isVideo ? 'Video File Name' : 'Image File Name'}
                           </span>
                           {img.width && img.height && (
                             <span className="text-[10px] font-mono text-slate-400 shrink-0">
@@ -1068,15 +1146,24 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
                       {/* Action Toolbar */}
                       <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                        
-                        <button
-                          onClick={() => onOpenImproveModal(img)}
-                          className="text-xs font-semibold text-indigo-700 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100/80 px-2.5 py-1.5 rounded-md border border-indigo-200/60 transition-colors flex items-center gap-1.5"
-                          title="Improve this image with custom AI prompt"
-                        >
-                          <Wand2 className="w-3.5 h-3.5" />
-                          <span>Improve Image</span>
-                        </button>
+
+                        {/* Nothing to improve on a video: the image model edits
+                            images, and the route refuses one anyway. */}
+                        {img.isVideo ? (
+                          <span className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                            <Film className="w-3.5 h-3.5" />
+                            Not processed by AI
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => onOpenImproveModal(img)}
+                            className="text-xs font-semibold text-indigo-700 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100/80 px-2.5 py-1.5 rounded-md border border-indigo-200/60 transition-colors flex items-center gap-1.5"
+                            title="Improve this image with custom AI prompt"
+                          >
+                            <Wand2 className="w-3.5 h-3.5" />
+                            <span>Improve Image</span>
+                          </button>
+                        )}
 
                         <div className="flex items-center gap-1">
                           <button

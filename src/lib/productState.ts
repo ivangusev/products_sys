@@ -22,9 +22,16 @@ export const summarizeProduct = (p: Product): ProductSummary => {
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
     job: p.job,
-    // Narrowed to the same three fields the server sends, so a row derived here
-    // and a row that came off the catalog query are interchangeable.
-    coverImage: cover ? { id: cover.id, url: cover.url, thumbUrl: cover.thumbUrl } : null,
+    // Narrowed to the same fields the server sends, so a row derived here and a
+    // row that came off the catalog query are interchangeable.
+    coverImage: cover
+      ? {
+          id: cover.id,
+          url: cover.url,
+          thumbUrl: cover.thumbUrl,
+          isVideo: cover.isVideo,
+        }
+      : null,
     imageCount: p.images.length,
     finalSetCount: p.images.filter((img) => img.inFinalSet).length,
   };

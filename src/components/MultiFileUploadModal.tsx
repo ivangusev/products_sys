@@ -1,7 +1,11 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { X, Upload, Trash2, Plus, Loader2, CheckCircle2, AlertCircle, Hash } from 'lucide-react';
+import { X, Upload, Trash2, Plus, Loader2, CheckCircle2, AlertCircle, Hash, Film } from 'lucide-react';
 import { Product, ProductSummary } from '../types';
 import { setSuppressFullReload } from '../lib/hmrUploadGuard';
+// Which video formats are uploadable. The same list the server enforces, so a
+// file the picker accepts is never rejected after it has finished uploading.
+import { VIDEO_ACCEPT, VIDEO_FORMAT_LIST, isSupportedVideo } from '../lib/media';
+import { extractVideoPoster } from '../lib/videoPoster';
 // Supplier images are named after the product id ("95 (3).png"), which is what
 // decides the id of the product this upload creates. See supplierFilename.ts.
 import { parseProductIdFromFilename, resolveProductId } from '../lib/supplierFilename';
@@ -19,6 +23,8 @@ type FileStatus = 'pending' | 'uploading' | 'done' | 'error';
 interface UploadItem {
   file: File;
   previewUrl: string;
+  /** Videos preview in a <video> and upload as 'raw_video' rows server-side. */
+  isVideo: boolean;
   progress: number; // 0-100
   status: FileStatus;
   error?: string;
@@ -27,9 +33,13 @@ interface UploadItem {
 // Uploads a single file to the given product's upload endpoint via XHR so we
 // get real byte-level progress events (fetch doesn't expose upload progress
 // reliably across browsers).
+//
+// `extras` carries the poster frame and dimensions on a video upload - see
+// videoPoster.ts for why the frame is extracted here rather than server-side.
 const uploadFileWithProgress = (
   productId: number,
   file: File,
+  extras: Record<string, string | File>,
   onProgress: (pct: number) => void
 ): Promise<{ success: boolean; product?: Product; error?: string }> => {
   return new Promise((resolve) => {
@@ -59,8 +69,16 @@ const uploadFileWithProgress = (
     xhr.onerror = () => resolve({ success: false, error: 'Network error during upload' });
 
     const formData = new FormData();
-    formData.append('image', file);
+    // Text parts first, so they are already parsed by the time the server's
+    // file filter sees the parts that follow them.
     formData.append('source', 'raw_supplier');
+    for (const [key, value] of Object.entries(extras)) {
+      if (typeof value === 'string') formData.append(key, value);
+    }
+    formData.append('image', file);
+    for (const [key, value] of Object.entries(extras)) {
+      if (typeof value !== 'string') formData.append(key, value, value.name);
+    }
     xhr.send(formData);
   });
 };
@@ -147,7 +165,13 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
   // just-created product so no half-uploaded product is left behind, then
   // resets local state so the modal is fresh next time it opens.
   const resetState = () => {
-    setItems([]);
+    // Object URLs pin the file's bytes in memory until they are revoked, which
+    // is a rounding error for a photo and hundreds of megabytes for a handful
+    // of videos.
+    setItems((prev) => {
+      prev.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      return [];
+    });
     setErrorMsg(null);
     setCreatedProductId(null);
     setExistingProduct(null);
@@ -188,11 +212,13 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
   };
 
   const addFiles = (fileList: FileList) => {
-    const filesArray = (Array.from(fileList) as File[]).filter((file) =>
-      file.type.startsWith('image/')
+    const filesArray = (Array.from(fileList) as File[]).filter(
+      (file) => file.type.startsWith('image/') || isSupportedVideo(file.name)
     );
     if (filesArray.length === 0) {
-      setErrorMsg('Please upload valid image files (JPG, PNG, WEBP).');
+      setErrorMsg(
+        `Please upload images (JPG, PNG, WEBP) or videos (${VIDEO_FORMAT_LIST}).`
+      );
       return;
     }
     setErrorMsg(null);
@@ -201,6 +227,7 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
       ...filesArray.map((file) => ({
         file,
         previewUrl: URL.createObjectURL(file),
+        isVideo: isSupportedVideo(file.name),
         progress: 0,
         status: 'pending' as FileStatus,
       })),
@@ -234,8 +261,18 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
   };
 
   const removeFile = (index: number) => {
-    setItems((prev) => prev.filter((_, i) => i !== index));
+    setItems((prev) => {
+      const removed = prev[index];
+      if (removed) URL.revokeObjectURL(removed.previewUrl);
+      return prev.filter((_, i) => i !== index);
+    });
   };
+
+  /** "480 KB" / "142.6 MB" - a video in KB is a number nobody can read. */
+  const formatSize = (bytes: number): string =>
+    bytes >= 1024 * 1024
+      ? `${(bytes / 1024 / 1024).toFixed(1)} MB`
+      : `${(bytes / 1024).toFixed(0)} KB`;
 
   const updateItem = (index: number, patch: Partial<UploadItem>) => {
     setItems((prev) => prev.map((it, i) => (i === index ? { ...it, ...patch } : it)));
@@ -310,20 +347,37 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
       // Files already uploaded successfully on a prior attempt are skipped so
       // retrying doesn't re-upload (and duplicate) them.
       await Promise.all(
-        items.map((item, index) => {
-          if (item.status === 'done') return Promise.resolve();
+        items.map(async (item, index) => {
+          if (item.status === 'done') return;
           updateItem(index, { status: 'uploading', progress: 0 });
-          return uploadFileWithProgress(productId!, item.file, (pct) =>
-            updateItem(index, { progress: pct })
-          ).then((result) => {
-            if (result.success && result.product) {
-              latestProduct = result.product;
-              updateItem(index, { status: 'done', progress: 100 });
-            } else {
-              hadError = true;
-              updateItem(index, { status: 'error', error: result.error });
+
+          // A video's key frame is grabbed here, in the browser, and uploaded
+          // with it - the server has no ffmpeg to fall back on in production.
+          // A failure is silent: the video still uploads, just without a still.
+          const extras: Record<string, string | File> = {};
+          if (item.isVideo) {
+            const poster = await extractVideoPoster(item.file);
+            if (poster) {
+              extras.poster = poster.file;
+              extras.videoWidth = String(poster.width);
+              extras.videoHeight = String(poster.height);
             }
-          });
+          }
+
+          const result = await uploadFileWithProgress(
+            productId!,
+            item.file,
+            extras,
+            (pct) => updateItem(index, { progress: pct })
+          );
+
+          if (result.success && result.product) {
+            latestProduct = result.product;
+            updateItem(index, { status: 'done', progress: 100 });
+          } else {
+            hadError = true;
+            updateItem(index, { status: 'error', error: result.error });
+          }
         })
       );
 
@@ -424,7 +478,7 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
               ref={fileInputRef}
               type="file"
               multiple
-              accept="image/*"
+              accept={`image/*,${VIDEO_ACCEPT}`}
               onChange={handleFileChange}
               className="hidden"
             />
@@ -433,10 +487,16 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
               <Upload className="w-6 h-6" />
             </div>
             <p className="text-xs font-semibold text-slate-800">
-              Drag & drop supplier images here, or <span className="text-indigo-600 underline">browse files</span>
+              Drag & drop supplier images or videos here, or <span className="text-indigo-600 underline">browse files</span>
             </p>
             <p className="text-[11px] text-slate-400 mt-1">
-              Supports JPG, PNG, WEBP (Select multiple images)
+              JPG, PNG, WEBP and {VIDEO_FORMAT_LIST} (select several at once)
+            </p>
+            {/* Said up front rather than discovered after a run produces
+                nothing: a video is stored, shown and playable, but no AI stage
+                can read it. */}
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Videos are tagged VIDEO and skipped by the AI pipeline
             </p>
             {isCreate && (
               <p className="text-[11px] text-slate-400 mt-0.5">
@@ -556,7 +616,7 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                  Selected Images ({items.length})
+                  Selected Files ({items.length})
                 </span>
                 {!isUploading && (
                   <button
@@ -575,17 +635,35 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
                     key={idx}
                     className="relative rounded-xl border border-slate-200 bg-slate-50 overflow-hidden p-2 flex items-center gap-2.5"
                   >
-                    <img
-                      src={item.previewUrl}
-                      alt={item.file.name}
-                      className="w-10 h-10 object-cover rounded-lg border border-slate-200 shrink-0"
-                    />
+                    {/* preload="metadata" so the row shows the opening frame
+                        without pulling the whole clip down just to preview it. */}
+                    {item.isVideo ? (
+                      <video
+                        src={item.previewUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="w-10 h-10 object-cover rounded-lg border border-slate-200 shrink-0 bg-slate-900"
+                      />
+                    ) : (
+                      <img
+                        src={item.previewUrl}
+                        alt={item.file.name}
+                        className="w-10 h-10 object-cover rounded-lg border border-slate-200 shrink-0"
+                      />
+                    )}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-[11px] font-medium text-slate-800 truncate">
                           {item.file.name}
                         </p>
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {item.isVideo && (
+                            <span className="text-[10px] font-semibold rounded px-1 py-px flex items-center gap-0.5 border text-rose-700 bg-rose-50 border-rose-200">
+                              <Film className="w-2.5 h-2.5" />
+                              video
+                            </span>
+                          )}
                           {/* Per file, so a name the rule does not recognise is
                               visible at a glance rather than only in the banner. */}
                           {isCreate &&
@@ -609,7 +687,7 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
                               );
                             })()}
                           <span className="text-[10px] text-slate-400">
-                            {(item.file.size / 1024).toFixed(0)} KB
+                            {formatSize(item.file.size)}
                           </span>
                         </div>
                       </div>
@@ -705,7 +783,7 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
                     ? detectedId !== null && !blocker
                       ? `Upload & Create Product #${detectedId} (${items.length})`
                       : `Upload & Create Product (${items.length})`
-                    : `Upload Images (${items.length})`}
+                    : `Upload Files (${items.length})`}
                 </>
               )}
             </button>

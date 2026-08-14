@@ -10,7 +10,9 @@ import {
   Box,
   Loader2,
   AlertCircle,
-  Trash2
+  Trash2,
+  Film,
+  Play
 } from 'lucide-react';
 import { ProductSummary, Job, STAGE_LABELS } from '../types';
 
@@ -133,9 +135,12 @@ const ProductRow = React.memo<ProductRowProps>(({ product: p, isSelected, onSele
         </button>
 
         {/* Product Thumbnail. thumbUrl is a cached 96px crop - pointing this at
-            the original would download a 1600px image to paint 48 pixels. */}
+            the original would download a 1600px image to paint 48 pixels.
+            On a video that crop is of the extracted key frame; if there is no
+            frame there is nothing to draw, and falling back to `url` would put
+            an mp4 in an <img>, so a video icon stands in instead. */}
         <div className="relative w-12 h-12 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0">
-          {mainImg ? (
+          {mainImg && (mainImg.thumbUrl || !mainImg.isVideo) ? (
             <img
               src={mainImg.thumbUrl || mainImg.url}
               alt=""
@@ -148,8 +153,14 @@ const ProductRow = React.memo<ProductRowProps>(({ product: p, isSelected, onSele
             />
           ) : (
             <div className="w-full h-full flex items-center justify-center text-slate-400">
-              <ImageIcon className="w-5 h-5" />
+              {mainImg?.isVideo ? <Film className="w-5 h-5" /> : <ImageIcon className="w-5 h-5" />}
             </div>
+          )}
+          {/* A cover that is a video reads as a still otherwise. */}
+          {mainImg?.isVideo && mainImg.thumbUrl && (
+            <span className="absolute inset-0 flex items-center justify-center bg-slate-900/25">
+              <Play className="w-4 h-4 text-white fill-white drop-shadow" />
+            </span>
           )}
           <span className="absolute bottom-0 right-0 bg-slate-900/80 text-white text-[8px] font-semibold px-1 rounded-tl">
             {p.finalSetCount}/{p.imageCount}

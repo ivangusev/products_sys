@@ -1,6 +1,10 @@
 /**
  * Where an image came from.
  * - raw_supplier  the file the user uploaded, untouched
+ * - raw_video     a video the user uploaded. Not an image, and deliberately its
+ *                 own source: every pipeline stage selects 'raw_supplier', so a
+ *                 video is excluded from research, enhancement and generation
+ *                 without any of them needing to know videos exist.
  * - normalized    sharp-processed copy of a supplier image - same pixels, squared
  * - gpt_enhanced  gpt-image-2 redraw of a supplier image - repainted
  * - web_sourced   harvested online and verified as the same product
@@ -9,6 +13,7 @@
  */
 export type ImageSource =
   | 'raw_supplier'
+  | 'raw_video'
   | 'normalized'
   | 'gpt_enhanced'
   | 'web_sourced'
@@ -83,9 +88,18 @@ export interface ProductImage {
   filename: string;
   /** Derived server-side from productId + filename. */
   url: string;
-  /** A cached 96px square crop of the same image, built on demand. For list
-   *  views only - anything the user actually looks at should use `url`. */
+  /** A cached 96px square crop, built on demand. For list views only - anything
+   *  the user actually looks at should use `url`. On a video this crops the
+   *  poster frame, so nothing ever asks sharp to decode an mp4. Empty string
+   *  when a video has no poster. */
   thumbUrl: string;
+  /** True when this row is a video rather than an image: `url` points at a
+   *  playable file that no <img> can draw, and the still to show instead is
+   *  `posterUrl`. Derived server-side from `source`. */
+  isVideo: boolean;
+  /** Full-size key frame extracted from a video at upload time. Null on images,
+   *  and on videos whose frame could not be extracted. */
+  posterUrl: string | null;
   source: ImageSource;
   inFinalSet: boolean;
   createdAt: string;
@@ -321,7 +335,19 @@ export interface CoverImage {
   id: number;
   url: string;
   thumbUrl: string;
+  /** A product whose only asset is a video gets a video cover. The row has to
+   *  know, because `url` is then unusable as an <img> fallback. */
+  isVideo: boolean;
 }
+
+/**
+ * Whether this asset is something the enrichment pipeline can work from.
+ *
+ * The Run button is gated on it, so a product holding nothing but videos does
+ * not start a run that has no photograph to identify, enhance or draw from.
+ */
+export const isPipelineInput = (image: { source: ImageSource }): boolean =>
+  image.source === 'raw_supplier';
 
 export interface WooCommerceConfig {
   storeUrl: string;

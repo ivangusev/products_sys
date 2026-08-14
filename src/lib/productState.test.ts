@@ -10,7 +10,8 @@ import {
 import { Product, Job, ProductImage } from "../types.js";
 
 const img = (id: number, inFinalSet = false): ProductImage =>
-  ({ id, productId: 1, filename: `${id}.jpg`, url: "", thumbUrl: "", source: "raw_supplier",
+  ({ id, productId: 1, filename: `${id}.jpg`, url: "", thumbUrl: "", isVideo: false,
+     posterUrl: null, source: "raw_supplier",
      inFinalSet, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
      kind: null, tags: [], derivedFromId: null, originUrl: null, altHe: null, width: null,
      height: null, promptUsed: null, userPrompt: null, durationMs: null, tokensUsed: null }) as ProductImage;
@@ -74,8 +75,12 @@ check("a snapshot event with no product still applies its job", () => {
 console.log("\nsummarizeProduct");
 check("the cover is narrowed to what a catalog row draws", () => {
   const cover = summarizeProduct(product("2026-01-01T10:00:00.000Z", [img(1), img(2)])).coverImage!;
-  assert.deepStrictEqual(Object.keys(cover).sort(), ["id", "thumbUrl", "url"],
+  assert.deepStrictEqual(Object.keys(cover).sort(), ["id", "isVideo", "thumbUrl", "url"],
     "a catalog row must not carry the full image, prompts and all");
+});
+check("a video cover says so, so the sidebar does not fall back to the video file", () => {
+  const video = { ...img(1), isVideo: true, thumbUrl: "", url: "/uploads/1/clip.mp4" };
+  assert.strictEqual(summarizeProduct(product("2026-01-01T10:00:00.000Z", [video])).coverImage!.isVideo, true);
 });
 check("the final-set image wins the cover slot over the older upload", () =>
   assert.strictEqual(
