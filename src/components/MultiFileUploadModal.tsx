@@ -331,10 +331,18 @@ export const MultiFileUploadModal: React.FC<MultiFileUploadModalProps> = ({
         onUploadSuccess(latestProduct);
       }
 
+      // TEMPORARILY DISABLED - auto-run on product creation.
+      //
+      // Creating a product no longer starts an enrichment run by itself; use the
+      // Run button on the product to start one. Flip this back to true to restore
+      // the old behaviour - nothing else was changed, and the Run button calls the
+      // very same endpoint, so the path stays exercised meanwhile.
+      const AUTO_RUN_ON_CREATE = false;
+
       // Identification runs only when an upload creates a product, and only once
       // every file has landed - the job needs an image to look at. Adding images
       // to an existing product deliberately does not re-trigger it.
-      if (mode === 'create_product' && !hadError) {
+      if (AUTO_RUN_ON_CREATE && mode === 'create_product' && !hadError) {
         try {
           await fetch(`/api/products/${productId}/jobs`, { method: 'POST' });
         } catch (err) {
