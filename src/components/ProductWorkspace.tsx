@@ -85,7 +85,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'images' | 'specs' | 'woocommerce'>('images');
   const [imageFilter, setImageFilter] =
-    useState<'all' | 'final' | 'raw' | 'video' | 'ai' | 'web' | 'nasbridge'>('all');
+    useState<'all' | 'final' | 'raw' | 'ai' | 'nasbridge'>('all');
   const [isZipping, setIsZipping] = useState(false);
   const [jobActionError, setJobActionError] = useState<string | null>(null);
 
@@ -236,14 +236,12 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     all: () => true,
     final: (img) => img.inFinalSet,
     // Everything the supplier sent, videos included - they are raw uploads, and
-    // the pill is about provenance, not file type. `video` is the subset.
+    // the pill is about provenance, not file type.
     raw: (img) => img.source === 'raw_supplier' || img.isVideo,
-    video: (img) => img.isVideo,
     ai: (img) =>
       img.source === 'gpt_enhanced' ||
       img.source === 'gpt_created' ||
       img.source === 'nanobanana',
-    web: (img) => img.source === 'web_sourced',
     nasbridge: (img) => img.source === 'nasbridge',
   };
 
@@ -882,19 +880,6 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                 </button>
 
                 <button
-                  onClick={() => setImageFilter('video')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 ${
-                    imageFilter === 'video'
-                      ? 'bg-rose-600 text-white'
-                      : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
-                  }`}
-                  title="Supplier videos. Excluded from the enrichment pipeline."
-                >
-                  <Film className="w-3.5 h-3.5" />
-                  Videos ({countMatching('video')})
-                </button>
-
-                <button
                   onClick={() => setImageFilter('ai')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                     imageFilter === 'ai'
@@ -903,17 +888,6 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                   }`}
                 >
                   GPT created ({countMatching('ai')})
-                </button>
-
-                <button
-                  onClick={() => setImageFilter('web')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    imageFilter === 'web'
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
-                  }`}
-                >
-                  Google Images ({countMatching('web')})
                 </button>
 
                 <button
