@@ -232,12 +232,17 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
   // Which sources each filter tab covers, in one place so the tab counts and the
   // grid can never disagree about what a tab means.
+  // Everything the supplier sent, videos included - they are raw uploads, and
+  // the pill is about provenance, not file type.
+  const isSupplierRaw = (img: ProductImage) =>
+    img.source === 'raw_supplier' || img.isVideo;
+
   const FILTERS: Record<string, (img: ProductImage) => boolean> = {
-    all: () => true,
+    // Raw uploads are inputs, not output: they drown out the generated assets
+    // in the default view, so they only show under their own tab.
+    all: (img) => !isSupplierRaw(img),
     final: (img) => img.inFinalSet,
-    // Everything the supplier sent, videos included - they are raw uploads, and
-    // the pill is about provenance, not file type.
-    raw: (img) => img.source === 'raw_supplier' || img.isVideo,
+    raw: isSupplierRaw,
     ai: (img) =>
       img.source === 'gpt_enhanced' ||
       img.source === 'gpt_created' ||
@@ -854,7 +859,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}
                 >
-                  All Images ({product.images.length})
+                  All Images ({countMatching('all')})
                 </button>
 
                 <button
@@ -936,7 +941,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                 const isInFinal = img.inFinalSet;
                 // Videos are supplier uploads too, so they follow the raw rules:
                 // no final-set star, and no AI edit.
-                const isRaw = img.source === 'raw_supplier' || img.isVideo;
+                const isRaw = isSupplierRaw(img);
                 const fileName = getImageFileName(img);
 
                 return (
@@ -1164,6 +1169,28 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                 );
               })}
             </div>
+
+            {/* The default tab now hides supplier uploads, so a product that has
+                only raw assets lands on an empty grid - say where they went. */}
+            {filteredImages.length === 0 && (
+              <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center space-y-2">
+                <p className="text-sm font-semibold text-slate-700">
+                  Nothing to show in this view
+                </p>
+                {countMatching('raw') > 0 && (
+                  <p className="text-xs text-slate-500">
+                    This product has {countMatching('raw')} supplier upload
+                    {countMatching('raw') === 1 ? '' : 's'}.{' '}
+                    <button
+                      onClick={() => setImageFilter('raw')}
+                      className="font-semibold text-amber-700 hover:underline"
+                    >
+                      Show Supplier Raw
+                    </button>
+                  </p>
+                )}
+              </div>
+            )}
 
           </div>
         )}
