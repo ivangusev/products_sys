@@ -116,14 +116,19 @@ const rows = [
   { ...summarizeProduct(product("x")), id: 10, createdAt: "2026-01-01T00:00:00.000Z" },
 ];
 const ids = (l: typeof rows) => l.map((r) => r.id);
-check("a brand new product lands at the top", () =>
-  assert.deepStrictEqual(ids(insertSummary(rows, { ...rows[0], id: 40, createdAt: "2026-04-01T00:00:00.000Z" })), [40, 30, 20, 10]));
-check("an older product lands in the middle", () =>
-  assert.deepStrictEqual(ids(insertSummary(rows, { ...rows[0], id: 25, createdAt: "2026-02-15T00:00:00.000Z" })), [30, 25, 20, 10]));
-check("the oldest lands at the end", () =>
-  assert.deepStrictEqual(ids(insertSummary(rows, { ...rows[0], id: 5, createdAt: "2025-01-01T00:00:00.000Z" })), [30, 20, 10, 5]));
-check("same-second products break the tie by id, descending", () =>
-  assert.deepStrictEqual(ids(insertSummary(rows, { ...rows[0], id: 35, createdAt: "2026-03-01T00:00:00.000Z" })), [35, 30, 20, 10]));
+check("the highest id lands at the top", () =>
+  assert.deepStrictEqual(ids(insertSummary(rows, { ...rows[0], id: 40 })), [40, 30, 20, 10]));
+check("a middling id lands in the middle", () =>
+  assert.deepStrictEqual(ids(insertSummary(rows, { ...rows[0], id: 25 })), [30, 25, 20, 10]));
+check("the lowest id lands at the end", () =>
+  assert.deepStrictEqual(ids(insertSummary(rows, { ...rows[0], id: 5 })), [30, 20, 10, 5]));
+// The id is the supplier's product number, so a product imported today can sort
+// anywhere - the creation date deliberately has no say in the order.
+check("a newly created product with a low id still sorts by id", () =>
+  assert.deepStrictEqual(
+    ids(insertSummary(rows, { ...rows[0], id: 15, createdAt: "2026-12-01T00:00:00.000Z" })),
+    [30, 20, 15, 10]
+  ));
 check("into an empty catalog", () =>
   assert.deepStrictEqual(ids(insertSummary([], rows[0])), [30]));
 check("upsert replaces in place rather than duplicating", () => {
@@ -132,6 +137,6 @@ check("upsert replaces in place rather than duplicating", () => {
   assert.strictEqual(out[1].imageCount, 99);
 });
 check("upsert of an unknown product inserts it", () =>
-  assert.deepStrictEqual(ids(upsertSummary(rows, { ...rows[0], id: 40, createdAt: "2026-04-01T00:00:00.000Z" })), [40, 30, 20, 10]));
+  assert.deepStrictEqual(ids(upsertSummary(rows, { ...rows[0], id: 40 })), [40, 30, 20, 10]));
 
 console.log(`\n${passed} assertions passed.`);

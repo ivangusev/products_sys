@@ -266,7 +266,10 @@ export async function listProducts(opts: ListProductsOptions = {}): Promise<Prod
   const [rows] = await pool.query<any[]>(
     `SELECT p.id, p.title, p.title_he, p.created_at, p.updated_at, ${COVER_COLUMNS}
        FROM products p ${COVER_JOIN}
-      ORDER BY p.created_at DESC, p.id DESC
+      -- By id, not by created_at: the id is the supplier's product number, and
+      -- the sidebar is read as a numbered list of them. Import order is not the
+      -- same thing - a batch uploaded today can carry any numbers at all.
+      ORDER BY p.id DESC
       ${limit === null ? "" : "LIMIT ? OFFSET ?"}`,
     limit === null ? [] : [limit, offset]
   );

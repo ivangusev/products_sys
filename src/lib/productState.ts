@@ -98,16 +98,12 @@ export const mergeSummary = (
   return { ...(fresher ? incoming! : prev), job: nextJob };
 };
 
-/** Places a row in the same order the server lists them: newest first. */
+/** Places a row in the same order the server lists them: highest id first. */
 export const insertSummary = (
   list: ProductSummary[],
   summary: ProductSummary
 ): ProductSummary[] => {
-  const index = list.findIndex(
-    (p) =>
-      p.createdAt < summary.createdAt ||
-      (p.createdAt === summary.createdAt && p.id < summary.id)
-  );
+  const index = list.findIndex((p) => p.id < summary.id);
   if (index === -1) return [...list, summary];
   return [...list.slice(0, index), summary, ...list.slice(index)];
 };
