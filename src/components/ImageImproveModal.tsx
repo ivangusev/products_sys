@@ -66,10 +66,13 @@ export const ImageImproveModal: React.FC<ImageImproveModalProps> = ({
               </p>
             </div>
           </div>
+          {/* Never disabled, even mid-edit: the request is already with the
+              server, which finishes it whether this is on screen or not, so
+              trapping the user here would prevent nothing. */}
           <button
             onClick={onClose}
-            disabled={isSubmitting}
-            className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors disabled:opacity-40"
+            title={isSubmitting ? 'Close - the edit carries on in the background' : 'Close'}
+            className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -103,8 +106,9 @@ export const ImageImproveModal: React.FC<ImageImproveModalProps> = ({
               required
             />
             <p className="mt-1 text-[11px] text-slate-400">
-              This replaces the current image with the AI's edited version and saves your
-              instruction alongside it.
+              {isSubmitting
+                ? "This carries on if you close the window - the image updates by itself when it's done. It usually takes under a minute."
+                : "This replaces the current image with the AI's edited version and saves your instruction alongside it."}
             </p>
           </div>
 
@@ -118,13 +122,14 @@ export const ImageImproveModal: React.FC<ImageImproveModalProps> = ({
 
           {/* Footer Actions */}
           <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
+            {/* "Cancel" would be a lie once the request is in flight - nothing
+                here can call it back - so it becomes "Close" instead. */}
             <button
               type="button"
               onClick={onClose}
-              disabled={isSubmitting}
-              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors disabled:opacity-50"
+              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors"
             >
-              Cancel
+              {isSubmitting ? 'Close' : 'Cancel'}
             </button>
 
             <button

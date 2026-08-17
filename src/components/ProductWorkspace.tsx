@@ -120,6 +120,12 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
   // Manual, per-image "Improve Image" - unrelated to the enrichment job above.
   const [improveTarget, setImproveTarget] = useState<ProductImage | null>(null);
+  // Survives the modal being closed mid-edit, which is the whole point of it.
+  const [improveError, setImproveError] = useState<string | null>(null);
+  // Which images have an edit in flight. Held here rather than in the modal so
+  // closing it does not take the only sign that something is still happening -
+  // the request runs to completion either way, and the grid keeps saying so.
+  const [improvingIds, setImprovingIds] = useState<number[]>([]);
 
   // Click-to-enlarge lightbox for the image grid.
   const [lightboxTarget, setLightboxTarget] = useState<ProductImage | null>(null);
@@ -258,24 +264,43 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   // touches the one image the user picked, using their own instruction.
   const handleImproveImage = async (imageId: number, prompt: string) => {
     if (!product) return;
-    const res = await fetch(`/api/products/${product.id}/images/${imageId}/improve`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt }),
-    });
-    const data = await res.json();
-    if (!data.success || !data.product) {
-      throw new Error(data.error || 'Failed to improve image.');
-    }
-    onApplyProduct(data.product);
+    setImproveError(null);
+    setImprovingIds((ids) => [...ids, imageId]);
 
-    // The edit can move the image out of the tab it was improved from: an
-    // untouched supplier photo becomes an AI-edited one, and the Raw tab is
-    // defined by that very distinction. Follow it, rather than letting the card
-    // the user just acted on disappear from in front of them.
-    const updated = (data.product.images as ProductImage[]).find((i) => i.id === imageId);
-    if (updated && !(FILTERS[imageFilter] ?? FILTERS.all)(updated)) {
-      setImageFilter('all');
+    try {
+      const res = await fetch(`/api/products/${product.id}/images/${imageId}/improve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt }),
+      });
+      const data = await res.json();
+      if (!data.success || !data.product) {
+        const message = data.error || 'Failed to improve image.';
+        // Recorded here as well as thrown: the modal can be closed while this is
+        // still running, and it is the only thing that would otherwise show the
+        // failure. Without this the edit would just appear not to have happened.
+        setImproveError(message);
+        throw new Error(message);
+      }
+      onApplyProduct(data.product);
+
+      // The edit can move the image out of the tab it was improved from: an
+      // untouched supplier photo becomes an AI-edited one, and the Raw tab is
+      // defined by that very distinction. Follow it, rather than letting the card
+      // the user just acted on disappear from in front of them.
+      const updated = (data.product.images as ProductImage[]).find((i) => i.id === imageId);
+      if (updated && !(FILTERS[imageFilter] ?? FILTERS.all)(updated)) {
+        setImageFilter('all');
+      }
+    } catch (err: any) {
+      // Catches the network case, which never reached the branch above and would
+      // otherwise leave nothing on screen once the modal is closed. Only fills
+      // in when nothing more specific was recorded, so the server's own message
+      // still wins when there was one.
+      setImproveError((prev) => prev ?? (err?.message || 'Could not improve the image.'));
+      throw err;
+    } finally {
+      setImprovingIds((ids) => ids.filter((id) => id !== imageId));
     }
   };
 
@@ -696,6 +721,23 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             </div>
           )}
 
+          {/* An "Improve Image" edit that failed after its modal was closed.
+              Dismissable, because unlike a job there is no row recording it -
+              once it is read there is nothing left to come back to. */}
+          {improveError && (
+            <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl flex items-start gap-2">
+              <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span className="flex-1">Improve Image failed: {improveError}</span>
+              <button
+                onClick={() => setImproveError(null)}
+                className="text-red-500 hover:text-red-800 shrink-0"
+                title="Dismiss"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Notes from a run that succeeded but skipped something - a single
               image the model refused, or web search returning nothing. Without
               this, a missing image looks like a silent failure. */}
@@ -1107,6 +1149,20 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
             </div>
 
+            {/* Edits still running. The per-card overlay covers the usual case,
+                but an image being improved can sit under a different filter than
+                the one on screen - so this says so wherever the user is. */}
+            {improvingIds.length > 0 && (
+              <div className="p-3 bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs rounded-xl flex items-center gap-2">
+                <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                <span>
+                  Improving {improvingIds.length}{' '}
+                  {improvingIds.length === 1 ? 'image' : 'images'}. This carries on if you
+                  close the window - each one updates by itself when it is done.
+                </span>
+              </div>
+            )}
+
             {/* Image Grid Display */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
               {filteredImages.map((img, idx) => {
@@ -1115,6 +1171,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                 // no final-set star, and no AI edit.
                 const isRaw = isSupplierRaw(img);
                 const fileName = getImageFileName(img);
+                const isImproving = improvingIds.includes(img.id);
 
                 return (
                   <div
@@ -1125,6 +1182,22 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                         : 'border border-slate-200 hover:border-slate-300 shadow-2xs'
                     }`}
                   >
+                    {/* An edit is in flight on this image. Covers the whole card
+                        rather than sitting in a corner: the picture underneath is
+                        about to be replaced, so inviting further clicks on it
+                        would be inviting a second edit of something already gone. */}
+                    {isImproving && (
+                      <div className="absolute inset-0 z-20 bg-white/80 backdrop-blur-xs flex flex-col items-center justify-center gap-2 text-center px-4">
+                        <Loader2 className="w-6 h-6 text-indigo-600 animate-spin" />
+                        <span className="text-xs font-semibold text-slate-800">
+                          Improving this image
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          Usually under a minute. It updates by itself.
+                        </span>
+                      </div>
+                    )}
+
                     {/* Top Image Preview Area.
                         Square and object-contain: pipeline output is already
                         1600x1600, and cropping a product photo to fill a 4:3 box
