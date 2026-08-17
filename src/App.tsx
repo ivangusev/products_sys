@@ -172,14 +172,18 @@ export default function App() {
     [removeProduct]
   );
 
-  // Settings now live in the database, not localStorage. The API key is never
-  // part of this object - the server only reports that one is set.
+  // Settings now live in the database, not localStorage. Secrets are never part
+  // of this object - the server only reports that one is set.
   const [appSettings, setAppSettings] = useState<AppSettings>({
     openAiModel: '',
     openAiModelEffective: '',
     imageDeliveryMode: '',
     openAiKeySet: false,
     openAiKeyHint: '',
+    wpSiteUrl: '',
+    wpUsername: '',
+    wpAppPasswordSet: false,
+    wpAppPasswordHint: '',
   });
 
   // Modal Visibility States

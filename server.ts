@@ -14,6 +14,7 @@ import {
   addImage,
   getImage,
   setImageFinalSet,
+  setFeaturedImage,
   deleteImage,
   deleteProduct,
   applyImageImprovement,
@@ -372,7 +373,8 @@ async function startServer() {
     });
   });
 
-  // 5. Update image. Only inFinalSet is persistable; tags/notes are DEFERRED.
+  // 5. Update image. Only inFinalSet and isFeatured are persistable; tags/notes
+  // are DEFERRED.
   app.patch("/api/products/:id/images/:imageId", async (req, res) => {
     const id = parseId(req.params.id);
     const imageId = parseId(req.params.imageId);
@@ -380,17 +382,35 @@ async function startServer() {
       return res.status(400).json({ success: false, error: "Invalid id" });
     }
 
-    if (req.body.inFinalSet === undefined) {
+    const setsFinalSet = req.body.inFinalSet !== undefined;
+    // Only ever set, never cleared: a product has one featured image, so the way
+    // to stop an image being it is to make a different one featured. Sending
+    // false would leave the product with none.
+    const setsFeatured = req.body.isFeatured === true;
+
+    if (!setsFinalSet && !setsFeatured) {
       return res.status(400).json({
         success: false,
-        error: "Only inFinalSet can be updated at this stage.",
+        error: "Only inFinalSet and isFeatured can be updated at this stage.",
       });
     }
 
     try {
-      const updated = await setImageFinalSet(id, imageId, Boolean(req.body.inFinalSet));
-      if (!updated) {
-        return res.status(404).json({ success: false, error: "Image not found" });
+      // Order matters when both arrive together: starring an image and making it
+      // featured in one request has to add it to the set before it can be the
+      // set's featured member, or setImageFinalSet's unstar path clears the flag
+      // that was just written.
+      if (setsFinalSet) {
+        const updated = await setImageFinalSet(id, imageId, Boolean(req.body.inFinalSet));
+        if (!updated) {
+          return res.status(404).json({ success: false, error: "Image not found" });
+        }
+      }
+      if (setsFeatured) {
+        const updated = await setFeaturedImage(id, imageId);
+        if (!updated) {
+          return res.status(404).json({ success: false, error: "Image not found" });
+        }
       }
       res.json({ success: true, product: await getProduct(id) });
     } catch (err: any) {
@@ -565,9 +585,17 @@ async function startServer() {
     }
   });
 
-  // Omit openAiKey to leave the stored key untouched; send null or "" to clear it.
+  // Omit openAiKey / wpAppPassword to leave the stored secret untouched; send
+  // null or "" to clear it.
   app.put("/api/settings", async (req, res) => {
-    const { openAiKey, openAiModel, imageDeliveryMode } = req.body ?? {};
+    const {
+      openAiKey,
+      openAiModel,
+      imageDeliveryMode,
+      wpSiteUrl,
+      wpUsername,
+      wpAppPassword,
+    } = req.body ?? {};
 
     if (openAiKey !== undefined && openAiKey !== null && typeof openAiKey !== "string") {
       return res.status(400).json({ success: false, error: "openAiKey must be a string or null" });
@@ -580,9 +608,49 @@ async function startServer() {
         .status(400)
         .json({ success: false, error: "imageDeliveryMode must be a string" });
     }
+    if (wpSiteUrl !== undefined && typeof wpSiteUrl !== "string") {
+      return res.status(400).json({ success: false, error: "wpSiteUrl must be a string" });
+    }
+    // Checked here rather than left to the first publish attempt: a typo saved
+    // now would otherwise surface much later as an opaque fetch failure.
+    if (typeof wpSiteUrl === "string" && wpSiteUrl.trim() !== "") {
+      let parsed: URL;
+      try {
+        parsed = new URL(wpSiteUrl.trim());
+      } catch {
+        return res.status(400).json({
+          success: false,
+          error: "wpSiteUrl must be a full URL, e.g. https://shop.example.com",
+        });
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return res
+          .status(400)
+          .json({ success: false, error: "wpSiteUrl must be http or https" });
+      }
+    }
+    if (wpUsername !== undefined && typeof wpUsername !== "string") {
+      return res.status(400).json({ success: false, error: "wpUsername must be a string" });
+    }
+    if (
+      wpAppPassword !== undefined &&
+      wpAppPassword !== null &&
+      typeof wpAppPassword !== "string"
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, error: "wpAppPassword must be a string or null" });
+    }
 
     try {
-      const settings = await updateSettings({ openAiKey, openAiModel, imageDeliveryMode });
+      const settings = await updateSettings({
+        openAiKey,
+        openAiModel,
+        imageDeliveryMode,
+        wpSiteUrl,
+        wpUsername,
+        wpAppPassword,
+      });
       res.json({ success: true, settings });
     } catch (err: any) {
       console.error("Failed to save settings:", err);
@@ -736,9 +804,9 @@ async function startServer() {
   app.post("/api/products/:id/ai-enhance-all", notImplemented("AI enhance all"));
   app.post("/api/products/:id/auto-final-set", notImplemented("Auto final set curation"));
 
-  app.get("/api/woocommerce/config", notImplemented("WooCommerce configuration"));
-  app.post("/api/woocommerce/config", notImplemented("WooCommerce configuration"));
-  app.post("/api/woocommerce/test-connection", notImplemented("WooCommerce connection testing"));
+  // The consumer key/secret routes are gone with the modal that fed them:
+  // publishing authenticates as a WordPress user with an application password,
+  // which lives in the settings store like every other credential.
   app.post("/api/woocommerce/deliver/:id", notImplemented("WooCommerce delivery"));
   // ---------------------------------------------------------------------------
 

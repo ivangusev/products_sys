@@ -1,27 +1,22 @@
 import React from 'react';
-import { 
-  ShoppingBag, 
-  Sparkles, 
-  CheckCircle2, 
-  Settings, 
-  Plus, 
+import {
+  ShoppingBag,
+  Sparkles,
+  CheckCircle2,
+  Plus,
   Zap,
   Boxes,
   Activity
 } from 'lucide-react';
-import { Product, WooCommerceConfig } from '../types';
+import { Product } from '../types';
 
 interface HeaderProps {
   products: Product[];
-  wooConfig: WooCommerceConfig;
-  onOpenWooModal: () => void;
   onOpenNewProductModal: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   products,
-  wooConfig,
-  onOpenWooModal,
   onOpenNewProductModal,
 }) => {
   const totalProducts = products.length;
@@ -97,15 +92,8 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Action Buttons */}
           <div className="flex items-center gap-2.5">
-            <button
-              onClick={onOpenWooModal}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors shadow-2xs"
-              title="Configure WooCommerce Credentials"
-            >
-              <Settings className="w-3.5 h-3.5 text-slate-500" />
-              <span className="hidden sm:inline">WooCommerce Settings</span>
-            </button>
-
+            {/* Credentials are configured in System Settings, reached from the
+                sidebar. The separate WooCommerce credentials modal is gone. */}
             <button
               onClick={onOpenNewProductModal}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700 transition-colors shadow-xs"

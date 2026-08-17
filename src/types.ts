@@ -120,6 +120,10 @@ export interface ProductImage {
   posterUrl: string | null;
   source: ImageSource;
   inFinalSet: boolean;
+  /** The image WooCommerce publishes first. At most one per product, and always
+   *  one of the final set. False on every row until the user picks one - the
+   *  workspace derives a default rather than storing it up front. */
+  isFeatured: boolean;
   createdAt: string;
   updatedAt: string;
 
@@ -411,11 +415,3 @@ export interface CoverImage {
  */
 export const isPipelineInput = (image: { source: ImageSource }): boolean =>
   image.source === 'raw_supplier';
-
-export interface WooCommerceConfig {
-  storeUrl: string;
-  consumerKey: string;
-  consumerSecret: string;
-  autoPublish: boolean;
-  targetCategory: string;
-}

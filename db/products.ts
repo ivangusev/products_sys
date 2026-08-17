@@ -18,7 +18,7 @@ import {
 // that keeping the product and list queries in sync by hand invites drift.
 const IMAGE_COLUMNS = `id, product_id, filename, poster_filename, source, kind, tags,
                        derived_from_id, origin_url, alt_he, width, height, prompt_used,
-                       user_prompt, duration_ms, tokens_used, in_final_set,
+                       user_prompt, duration_ms, tokens_used, in_final_set, is_featured,
                        created_at, updated_at`;
 
 interface ProductRow {
@@ -51,6 +51,7 @@ interface ImageRow {
   duration_ms: number | null;
   tokens_used: number | null;
   in_final_set: number;
+  is_featured: number;
   created_at: string;
   updated_at: string;
 }
@@ -120,6 +121,7 @@ const mapImage = (row: ImageRow): ProductImage => ({
   durationMs: row.duration_ms,
   tokensUsed: row.tokens_used,
   inFinalSet: Boolean(row.in_final_set),
+  isFeatured: Boolean(row.is_featured),
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
 });
@@ -476,12 +478,62 @@ export async function setImageFinalSet(
   imageId: number,
   inFinalSet: boolean
 ): Promise<boolean> {
+  const flag = inFinalSet ? 1 : 0;
   const [result] = await pool.query<any>(
-    "UPDATE product_images SET in_final_set = ? WHERE id = ? AND product_id = ?",
-    [inFinalSet ? 1 : 0, imageId, productId]
+    // Unstarring clears the featured flag in the same statement: the featured
+    // image is one of the final set by definition, so a row that just left it
+    // cannot still be the one the store shows first.
+    `UPDATE product_images
+        SET in_final_set = ?, is_featured = IF(?, is_featured, 0)
+      WHERE id = ? AND product_id = ?`,
+    [flag, flag, imageId, productId]
   );
   if (result.affectedRows > 0) await touchProduct(productId);
   return result.affectedRows > 0;
+}
+
+/**
+ * Makes one image the product's featured image, clearing whichever row held the
+ * flag before.
+ *
+ * Both statements run on a single connection inside a transaction, so no read
+ * can land between them and see a product with two featured images - or with
+ * none, which the workspace would silently paper over by falling back to its
+ * derived default and make the user's click look like it did nothing.
+ */
+export async function setFeaturedImage(
+  productId: number,
+  imageId: number
+): Promise<boolean> {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [result] = await conn.query<any>(
+      "UPDATE product_images SET is_featured = 1 WHERE id = ? AND product_id = ?",
+      [imageId, productId]
+    );
+    // No such image under this product. Nothing was cleared, so the previous
+    // pick survives untouched.
+    if (result.affectedRows === 0) {
+      await conn.rollback();
+      return false;
+    }
+
+    await conn.query(
+      "UPDATE product_images SET is_featured = 0 WHERE product_id = ? AND id <> ?",
+      [productId, imageId]
+    );
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+
+  await touchProduct(productId);
+  return true;
 }
 
 export async function deleteImage(productId: number, imageId: number): Promise<boolean> {

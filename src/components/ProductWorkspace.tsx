@@ -50,6 +50,7 @@ import {
   JOB_GENERATE,
   JOB_NAS_BANNER,
 } from '../types';
+import { deriveFeaturedImage } from '../lib/featuredImage';
 import { ImageImproveModal } from './ImageImproveModal';
 import { ImageLightbox } from './ImageLightbox';
 
@@ -323,6 +324,11 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     (img) => img.inFinalSet && img.source !== 'raw_supplier' && !img.isVideo
   );
 
+  // The image WooCommerce leads with - the user's pick, or the one research
+  // judged clearest. Derived on every render rather than held in state, so it
+  // follows the final set as the user curates it.
+  const featuredImage = deriveFeaturedImage(product, finalSetImages);
+
   // What the enrichment run has to work from. A product holding nothing but
   // videos cannot be identified, enhanced or drawn from, so the Run button is
   // gated on this rather than on the raw asset count.
@@ -343,6 +349,22 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
       if (data.success && data.product) onApplyProduct(data.product);
     } catch (e) {
       console.error('Failed to toggle final set', e);
+    }
+  };
+
+  // Promote one final-set image to featured. Set-only: a product has exactly one,
+  // so the way to unset an image is to pick a different one.
+  const handleSetFeatured = async (imageId: number) => {
+    try {
+      const res = await fetch(`/api/products/${product.id}/images/${imageId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isFeatured: true }),
+      });
+      const data = await res.json();
+      if (data.success && data.product) onApplyProduct(data.product);
+    } catch (e) {
+      console.error('Failed to set featured image', e);
     }
   };
 
@@ -907,13 +929,15 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             </button>
 
             <button
-              disabled
-              className="pb-2.5 border-b-2 border-transparent flex items-center gap-2 opacity-40 cursor-not-allowed text-slate-400"
-              title="Disabled for now"
+              onClick={() => setActiveTab('woocommerce')}
+              className={`pb-2.5 border-b-2 flex items-center gap-2 transition-colors ${
+                activeTab === 'woocommerce'
+                  ? 'border-indigo-600 text-indigo-700 font-bold'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
             >
               <Code className="w-4 h-4" />
               <span>WooCommerce Delivery Payload</span>
-              <span className="px-1.5 py-0.2 rounded bg-slate-200 text-slate-600 text-[9px] font-bold uppercase">Disabled</span>
             </button>
           </div>
 
@@ -1532,14 +1556,11 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1">
                   <span className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider">
-                    WooCommerce REST API v3 Integration
+                    WooCommerce Integration
                   </span>
                   <h3 className="text-lg font-bold text-white">
                     Ready to Publish Product & Final Curated Set
                   </h3>
-                  <p className="text-xs text-slate-300">
-                    Will send {finalSetImages.length} final set images, color swatches, dimensions, and product metadata.
-                  </p>
                 </div>
 
                 <button
@@ -1584,79 +1605,73 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
               )}
             </div>
 
-            {/* Final Image Set Grid Preview */}
+            {/* Final Image Set Grid - also where the featured image is chosen */}
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                  Selected Final Image Set ({finalSetImages.length} images)
-                </h4>
+                <div className="space-y-0.5">
+                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                    Selected Final Image Set ({finalSetImages.length} images)
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    {finalSetImages.length === 0
+                      ? 'Star images in the studio to build the set.'
+                      : featuredImage?.isFeatured
+                        ? 'Click any image to change the featured image.'
+                        : 'Click any image to choose the featured image. Suggested pick is highlighted.'}
+                  </p>
+                </div>
                 <button
                   onClick={() => setActiveTab('images')}
-                  className="text-xs text-teal-700 hover:underline font-medium"
+                  className="text-xs text-teal-700 hover:underline font-medium shrink-0"
                 >
                   Manage Images in Studio
                 </button>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3">
-                {finalSetImages.map((img, idx) => (
-                  <div key={img.id} className="relative aspect-square rounded-xl bg-slate-100 overflow-hidden border border-slate-200">
-                    <img
-                      src={img.url}
-                      alt={product.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                    <span className="absolute top-1 left-1 bg-slate-900/80 text-white text-[9px] font-bold px-1.5 py-0.5 rounded">
-                      #{idx + 1}
-                    </span>
-                    <span className="absolute bottom-1 right-1 bg-teal-600 text-white text-[9px] font-semibold px-1 py-0.2 rounded capitalize">
-                      {img.source.replace('_', ' ')}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Live Interactive JSON Payload Viewer */}
-            <div className="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden shadow-lg space-y-2">
-              <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950">
-                <div className="flex items-center gap-2 text-slate-200 text-xs font-mono">
-                  <Code className="w-4 h-4 text-teal-400" />
-                  <span>WooCommerce REST API Payload JSON (`POST /wp-json/wc/v3/products`)</span>
-                </div>
-                <span className="text-[10px] text-slate-400 font-mono">Formated REST v3</span>
-              </div>
-
-              <div className="p-4 max-h-96 overflow-y-auto font-mono text-[11px] text-teal-300 bg-slate-900/90 leading-relaxed">
-                <pre>{JSON.stringify({
-                  name: product.title,
-                  type: "simple",
-                  regular_price: String(product.price ?? 0),
-                  sku: product.sku,
-                  description: product.description,
-                  short_description: product.shortDescription,
-                  categories: [{ name: product.category }],
-                  images: finalSetImages.map((img, idx) => ({
-                    src: img.url,
-                    alt: `${product.title} - ${(img.tags ?? []).join(', ')}`,
-                    name: `${product.title} image ${idx + 1}`,
-                  })),
-                  attributes: [
-                    { name: "Color", options: (product.colors ?? []).map(c => c.name) },
-                    { name: "Size", options: product.sizes }
-                  ],
-                  dimensions: {
-                    length: String(product.dimensions?.lengthCm ?? 0),
-                    width: String(product.dimensions?.widthCm ?? 0),
-                    height: String(product.dimensions?.heightCm ?? 0),
-                  },
-                  weight: String(product.dimensions?.weightKg ?? 0),
-                  meta_data: [
-                    { key: "_nasbridge_processed", value: product.nasbridgeData ? "yes" : "no" },
-                    { key: "_supplier_original_title", value: product.originalSupplierTitle },
-                  ]
-                }, null, 2)}</pre>
+                {finalSetImages.map((img, idx) => {
+                  const isFeatured = featuredImage?.id === img.id;
+                  return (
+                    <button
+                      key={img.id}
+                      onClick={() => handleSetFeatured(img.id)}
+                      // Ring rather than border so the highlight does not shift
+                      // the tiles around it when the pick moves.
+                      className={`relative aspect-square rounded-xl bg-slate-100 overflow-hidden border transition-all ${
+                        isFeatured
+                          ? 'border-amber-400 ring-2 ring-amber-400'
+                          : 'border-slate-200 hover:border-amber-300 hover:ring-2 hover:ring-amber-200'
+                      }`}
+                      title={
+                        isFeatured
+                          ? 'This is the featured image'
+                          : 'Make this the featured image'
+                      }
+                    >
+                      <img
+                        src={img.url}
+                        alt={product.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                      <span className="absolute top-1 left-1 bg-slate-900/80 text-white text-[9px] font-bold px-1.5 py-0.5 rounded">
+                        #{idx + 1}
+                      </span>
+                      {isFeatured && (
+                        <span className="absolute top-1 right-1 inline-flex items-center gap-0.5 bg-amber-400 text-slate-900 text-[9px] font-bold px-1.5 py-0.5 rounded">
+                          <Star className="w-2.5 h-2.5 fill-current" />
+                          {/* The suggestion is labelled as one until the user
+                              accepts it, so nobody reads a derived default as a
+                              decision that was already made. */}
+                          {img.isFeatured ? 'Featured' : 'Suggested'}
+                        </span>
+                      )}
+                      <span className="absolute bottom-1 right-1 bg-teal-600 text-white text-[9px] font-semibold px-1 py-0.2 rounded capitalize">
+                        {img.source.replace('_', ' ')}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
