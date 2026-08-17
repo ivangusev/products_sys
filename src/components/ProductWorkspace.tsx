@@ -268,6 +268,15 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
       throw new Error(data.error || 'Failed to improve image.');
     }
     onApplyProduct(data.product);
+
+    // The edit can move the image out of the tab it was improved from: an
+    // untouched supplier photo becomes an AI-edited one, and the Raw tab is
+    // defined by that very distinction. Follow it, rather than letting the card
+    // the user just acted on disappear from in front of them.
+    const updated = (data.product.images as ProductImage[]).find((i) => i.id === imageId);
+    if (updated && !(FILTERS[imageFilter] ?? FILTERS.all)(updated)) {
+      setImageFilter('all');
+    }
   };
 
   if (!product) {

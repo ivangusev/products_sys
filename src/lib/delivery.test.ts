@@ -125,6 +125,34 @@ check("with no pick, the derived default leads", () => {
   assert.strictEqual(deriveFeaturedImage(p, deliverableImages(p))?.id, 21);
   assert.deepStrictEqual(ids(orderedDeliveryImages(p)), [21, 20]);
 });
+check("improving an upload in place does not shift the research index", () => {
+  // Research picked supplier photo index 1. Photo 10 was then improved in
+  // place, which relabels it AI-edited but keeps its row and its position.
+  // Counting only raw_supplier rows would slide index 1 onto photo 12.
+  const p = product(
+    [
+      img(10, { source: "gpt_enhanced", derivedFromId: null }),
+      img(11, { source: "raw_supplier" }),
+      img(12, { source: "raw_supplier" }),
+      img(21, { source: "gpt_enhanced", derivedFromId: 11, inFinalSet: true }),
+      img(22, { source: "gpt_enhanced", derivedFromId: 12, inFinalSet: true }),
+    ],
+    { research: { bestImageIndex: 1 } as any }
+  );
+  assert.strictEqual(deriveFeaturedImage(p, deliverableImages(p))?.id, 21);
+});
+check("an improved upload is the deliverable itself, needing no redraw", () => {
+  const p = product(
+    [
+      img(10, { source: "raw_supplier" }),
+      img(11, { source: "gpt_enhanced", derivedFromId: null, inFinalSet: true }),
+      img(20, { source: "gpt_enhanced", derivedFromId: 10, inFinalSet: true }),
+    ],
+    { research: { bestImageIndex: 1 } as any }
+  );
+  assert.strictEqual(deriveFeaturedImage(p, deliverableImages(p))?.id, 11);
+  assert.deepStrictEqual(ids(orderedDeliveryImages(p)), [11, 20]);
+});
 check("the rest keep the order the gallery shows", () =>
   assert.deepStrictEqual(
     ids(orderedDeliveryImages(product([
