@@ -23,14 +23,7 @@ import { OpenAiError } from "./openai.js";
 import { ImageError } from "./images.js";
 import { runPipeline, CancelledError, PipelineContext } from "./pipeline/index.js";
 import { publishJobEvent } from "../events.js";
-import { Job, JobStage } from "../../src/types.js";
-
-/**
- * The enrichment pipeline. The old 'identify_product' string is still accepted so
- * rows written before the pipeline existed continue to render.
- */
-export const JOB_ENRICH_PRODUCT = "enrich_product";
-export const JOB_IDENTIFY_PRODUCT = "identify_product";
+import { Job, JobStage, JOB_ENRICH_PRODUCT } from "../../src/types.js";
 
 // A run is mostly time spent awaiting OpenAI, so this bounds rate-limit pressure
 // rather than CPU. Different products run concurrently up to this cap; a single
@@ -75,14 +68,27 @@ async function publish(job: Job) {
 
 export class JobConflictError extends Error {}
 
-/** Queues an enrichment run. One active job per product. */
-export async function enqueueIdentifyJob(productId: number): Promise<Job> {
+/**
+ * Queues a run: the whole pipeline, or a single stage of it.
+ *
+ * One active job per product whichever it is - the stages write to the same
+ * product, and two of them running at once would each be working from a product
+ * the other is still changing.
+ *
+ * A single stage is queued rather than done inline in the request because it is
+ * the same paid work the full run does, and it should go through the same
+ * concurrency cap, stop button and progress events.
+ */
+export async function enqueueJob(
+  productId: number,
+  type: string = JOB_ENRICH_PRODUCT
+): Promise<Job> {
   const existing = await getActiveJobForProduct(productId);
   if (existing) {
     throw new JobConflictError("A job is already running for this product");
   }
 
-  const job = await insertJob(productId, JOB_ENRICH_PRODUCT);
+  const job = await insertJob(productId, type);
   await publish(job);
   void pump();
   return job;
@@ -201,7 +207,7 @@ async function execute(job: Job): Promise<void> {
       note: () => {},
     };
 
-    const outcome = await runPipeline(ctx);
+    const outcome = await runPipeline(ctx, job.type);
 
     // The run can finish just as a stop lands; honour the stop.
     if (await isCancelRequested(job.id)) {

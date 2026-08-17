@@ -45,9 +45,53 @@ export async function runResearch(
     // Kept because the generated colour grid numbers its cells in this order,
     // so this list is the only record of which colour "3" on that image is.
     colorVariants: research.colorVariants,
+    // The two the image stages actually draw from. Stored so a later run that
+    // only makes one image - the banner - can reuse what this call already
+    // learned instead of paying for the same answers again.
+    appearance: research.appearance,
+    bestImageIndex: research.bestImageIndex,
   });
 
   if (!research.productNameHe) {
     ctx.note("The model returned no Hebrew name");
   }
+}
+
+/**
+ * The research a later, narrower run needs - from the product row if an earlier
+ * run stored it, and only otherwise from a fresh call.
+ *
+ * Research is the one paid stage that produces no image, and its answers do not
+ * go stale: the product in the photos is the same product it was. Re-running it
+ * to make a single banner would double what that banner costs and rewrite the
+ * names for good measure.
+ *
+ * Rows written before appearance and bestImageIndex were stored simply fall back
+ * - an empty appearance is a prompt with less detail in it, and index 0 is the
+ * first supplier photo, which is what the whole pipeline used before research
+ * started choosing.
+ */
+export async function runResearchIfMissing(
+  ctx: PipelineContext,
+  state: PipelineState
+): Promise<void> {
+  const product = await ctx.reloadProduct();
+  const stored = product.research;
+
+  if (!stored || !product.titleHe.trim()) return runResearch(ctx, state);
+
+  state.research = {
+    productNameEn: product.title,
+    productNameHe: product.titleHe,
+    brand: stored.brand,
+    modelCode: stored.modelCode,
+    confidence: stored.confidence,
+    searchQueryUsed: stored.searchQueryUsed,
+    sourceUrls: stored.sourceUrls,
+    appearance: stored.appearance ?? "",
+    bestImageIndex: stored.bestImageIndex ?? 0,
+    colorVariants: stored.colorVariants ?? [],
+    // Nothing was spent getting this back out of the database.
+    usage: { tokens: 0, durationMs: 0 },
+  };
 }

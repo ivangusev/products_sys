@@ -9,6 +9,7 @@ import {
   ImageSource,
   ImageKind,
   ImageTag,
+  normalizeKind,
 } from "../src/types.js";
 
 // All SQL for products + product_images lives here. Routes never write SQL.
@@ -37,7 +38,8 @@ interface ImageRow {
   /** The extracted key frame, on video rows. Null on images. */
   poster_filename: string | null;
   source: ImageSource;
-  kind: ImageKind | null;
+  /** Raw VARCHAR: may still hold a pre-rename name, so normalizeKind decides. */
+  kind: string | null;
   tags: unknown;
   derived_from_id: number | null;
   origin_url: string | null;
@@ -106,7 +108,7 @@ const mapImage = (row: ImageRow): ProductImage => ({
     ? imageUrl(row.product_id, row.poster_filename)
     : null,
   source: row.source,
-  kind: row.kind,
+  kind: normalizeKind(row.kind),
   tags: parseTags(row.tags),
   derivedFromId: row.derived_from_id,
   originUrl: row.origin_url,

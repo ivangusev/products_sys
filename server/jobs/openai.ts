@@ -64,7 +64,7 @@ export class OpenAiError extends Error {}
  * Reading it back off the image would mean an extra vision call per generated
  * image to re-learn what we specified.
  *
- * Only 'feature', 'solution', 'product_use', 'lifestyle' and (conditionally)
+ * Only 'feature', 'nasbanner', 'product_use', 'lifestyle' and (conditionally)
  * 'color' are produced now; size/installation remain so old rows still resolve a
  * tag. Keep this in step with KIND_BRIEFS.
  *
@@ -77,7 +77,7 @@ const KIND_HAS_TEXT: Record<ImageKind, boolean> = {
   lifestyle: false,
   product_use: false,
   feature: true, // headline + callout labels
-  solution: true, // headline + subtitle + call-to-action button
+  nasbanner: true, // headline + subtitle + call-to-action button
   size: true,
   color: false,
   installation: true,
@@ -934,7 +934,7 @@ export async function improveImageWithPrompt(opts: {
  *
  * Two of them are banners and they are not interchangeable. 'feature' is the spec
  * banner - product centred on a flat background, callouts pointing at the parts
- * that matter, aimed at someone already comparing models. 'solution' is the
+ * that matter, aimed at someone already comparing models. 'nasbanner' is the
  * opposite pitch: a real photograph of the outcome, aimed at someone who has the
  * problem but has not yet gone looking for a product. A listing wants both.
  *
@@ -960,7 +960,7 @@ const KIND_BRIEFS: Record<ImageKind, string> = {
     "A promotional banner: the product shown large and clearly, a bold Hebrew headline " +
     "across the top naming its single most compelling selling point, and one or two " +
     "small outlined callout labels placed beside the exact parts they describe.",
-  solution:
+  nasbanner:
     "A photographic lifestyle banner carrying a problem-to-solution message: a real " +
     "scene of someone enjoying the result this product gives them, with a Hebrew " +
     "headline naming that result, a short supporting line, and a call-to-action button.",
@@ -1006,7 +1006,7 @@ const BANNER_STYLE = [
 ].join("\n");
 
 /**
- * The house style for the problem-to-solution banner.
+ * The house style for the NAS banner - the problem-to-solution one.
  *
  * The opposite construction to BANNER_STYLE, deliberately. That one is a product
  * shot with copy added: flat background, item centred, the picture serving the
@@ -1021,7 +1021,7 @@ const BANNER_STYLE = [
  * unpleasant. Naming the problem outright reads as an accusation on a product page,
  * so the prompt is explicit that only the resolved state is shown and stated.
  */
-const SOLUTION_BANNER_STYLE = [
+const NAS_BANNER_STYLE = [
   "LAYOUT AND STYLE - follow these exactly, they are a house style:",
   "",
   "THE PHOTOGRAPH:",
@@ -1080,12 +1080,12 @@ const SOLUTION_BANNER_STYLE = [
 ].join("\n");
 
 /**
- * What the copy on a problem-to-solution banner has to say.
+ * What the copy on a NAS banner has to say.
  *
  * Separate from the layout above because it governs the writing rather than the
  * picture, and it is the half that decides whether the banner sells anything.
  */
-const SOLUTION_MESSAGE = [
+const NAS_BANNER_MESSAGE = [
   "THE MESSAGE - this banner has to tell a problem-to-solution story:",
   "- Work out what everyday frustration this product removes, then show and name only",
   "  the resolved state - the after, never the before.",
@@ -1128,7 +1128,7 @@ const KIND_VARIATIONS: Record<ImageKind, string[]> = {
   ],
   // One entry only: exactly one of these is made per product, so there is never a
   // repeat to steer somewhere different.
-  solution: [
+  nasbanner: [
     "Lead on the single result the customer most wants from this product, in the " +
       "room where they would most naturally enjoy it.",
   ],
@@ -1164,7 +1164,7 @@ const KIND_VARIATION_SLUGS: Record<ImageKind, string[]> = {
   lifestyle: ["בסלון", "במטבח", "בחדר", "בחוץ"],
   product_use: ["בשימוש", "בפעולה", "מבט-קרוב"],
   feature: ["יתרונות", "תכונות", "מפרט"],
-  solution: ["הפתרון"],
+  nasbanner: ["הפתרון"],
   size: ["מידות"],
   color: ["מגוון-צבעים"],
   installation: ["התקנה"],
@@ -1336,11 +1336,11 @@ export function buildGenerationPrompt(
     "  wrong or garbled text.",
   ];
 
-  if (kind === "solution") {
+  if (kind === "nasbanner") {
     // Its own treatment: a photograph carrying copy, rather than BANNER_STYLE's
     // product-on-a-flat-background layout. The message comes first because it is
     // what the picture has to be built around.
-    lines.push("", SOLUTION_MESSAGE, "", SOLUTION_BANNER_STYLE);
+    lines.push("", NAS_BANNER_MESSAGE, "", NAS_BANNER_STYLE);
   } else if (KIND_HAS_TEXT[kind]) {
     lines.push("", BANNER_STYLE);
   } else {

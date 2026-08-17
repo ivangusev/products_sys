@@ -1,0 +1,12 @@
+-- Rename the image kind 'solution' to 'nasbanner'.
+--
+-- Same image, same prompt, same filename slug - only the name the code and the
+-- UI use for it changes. Rewriting the stored rows keeps one name in the data:
+-- without this, an old banner would read as an unknown kind, and the "already has
+-- one" check in planNasBanner would make the product a second one on a re-run.
+--
+-- `kind` is a plain VARCHAR, so there is no enum to alter alongside this. Reads
+-- also map the old name to the new one (normalizeKind), which covers a database
+-- this migration has not been run against yet and anything restored from an
+-- older backup.
+UPDATE product_images SET kind = 'nasbanner' WHERE kind = 'solution';

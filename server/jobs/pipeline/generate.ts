@@ -4,10 +4,17 @@ import {
   ImageInput,
   MAX_COLOR_VARIANTS,
   ProductContext,
+  ResearchResult,
 } from "../openai.js";
 import { normalizeToSquare, removeImageFile } from "../images.js";
 import { addImage, addProductTokens } from "../../../db/products.js";
-import { ColorVariant, ImageKind, GENERATED_KINDS } from "../../../src/types.js";
+import {
+  ColorVariant,
+  ImageKind,
+  Product,
+  ProductImage,
+  GENERATED_KINDS,
+} from "../../../src/types.js";
 import {
   IMAGE_CONCURRENCY,
   PipelineContext,
@@ -31,7 +38,7 @@ import {
 // Two images sit outside that mix and outside its budget, each because it is a
 // fixed part of a listing rather than a quantity to buy:
 //
-//   solution   the problem-to-solution banner. Exactly one per product, always.
+//   nasbanner  the problem-to-solution banner. Exactly one per product, always.
 //              In the budget cycle it would be produced budget-divided-by-kinds
 //              times, so the default eight gave every product two of them.
 //
@@ -93,7 +100,7 @@ export interface PlannedImage {
 }
 
 /**
- * The problem-to-solution banner, or nothing.
+ * The NAS banner - the problem-to-solution one - or nothing.
  *
  * Exactly one per product, always - which is why it sits outside the budget cycle
  * rather than in GENERATED_KINDS. In the cycle it would be produced as many times
@@ -101,11 +108,13 @@ export interface PlannedImage {
  * gave every product two of them.
  *
  * Nothing when the product already has one from an earlier run, so a re-run tops
- * up what is missing instead of making a second.
+ * up what is missing instead of making a second. That includes one made before the
+ * kind was renamed from 'solution': rows are mapped to the current name as they are
+ * read (see normalizeKind), so an old banner counts as the one this product has.
  */
-export function planSolutionBanner(existing: ImageKind[]): PlannedImage[] {
-  if (existing.includes("solution")) return [];
-  return [{ kind: "solution", variant: 0 }];
+export function planNasBanner(existing: ImageKind[]): PlannedImage[] {
+  if (existing.includes("nasbanner")) return [];
+  return [{ kind: "nasbanner", variant: 0 }];
 }
 
 /**
@@ -156,6 +165,12 @@ export function planRemaining(plan: ImageKind[], existing: ImageKind[]): Planned
   return out;
 }
 
+/** What a previous run already generated, so a re-run tops up rather than repeats. */
+export const existingGeneratedKinds = (product: Product): ImageKind[] =>
+  product.images
+    .filter((img) => img.source === "gpt_created" && img.kind)
+    .map((img) => img.kind as ImageKind);
+
 export async function runGenerate(
   ctx: PipelineContext,
   state: PipelineState
@@ -168,9 +183,7 @@ export async function runGenerate(
   const supplierImages = product.images.filter((img) => img.source === "raw_supplier");
   if (supplierImages.length === 0) return;
 
-  const existingKinds = product.images
-    .filter((img) => img.source === "gpt_created" && img.kind)
-    .map((img) => img.kind as ImageKind);
+  const existingKinds = existingGeneratedKinds(product);
 
   // Hebrew copy is the whole point of the marketing mix; without a Hebrew name
   // the captions would come out in English, which is exactly what was asked
@@ -184,13 +197,76 @@ export async function runGenerate(
   const wanted = [
     ...(hasHebrewName
       ? [
-          ...planSolutionBanner(existingKinds),
+          ...planNasBanner(existingKinds),
           ...planRemaining(planKinds(MAX_GENERATED), existingKinds),
         ]
       : []),
     ...planColorGrid(research.colorVariants, existingKinds),
   ];
 
+  await produceImages(ctx, state, { product, supplierImages, research, wanted });
+}
+
+/**
+ * Stage 5 on its own, for the NAS banner alone.
+ *
+ * The banner is the one generated image a listing is most often re-made on its
+ * own - it carries the pitch, so it is the one worth another go after the rest of
+ * the gallery is settled. It runs the same plan/produce path as the full mix, so
+ * the image it makes is identical to the one an enrichment run would have made.
+ *
+ * Nothing when the product already has one: this tops up a missing banner rather
+ * than adding a second. Delete the existing banner to have another made.
+ */
+export async function runGenerateNasBanner(
+  ctx: PipelineContext,
+  state: PipelineState
+): Promise<void> {
+  const research = state.research;
+  if (!research) return;
+
+  const product = await ctx.reloadProduct();
+
+  const supplierImages = product.images.filter((img) => img.source === "raw_supplier");
+  if (supplierImages.length === 0) return;
+
+  // Same rule as the mix: the banner is nothing but Hebrew copy over a photograph.
+  if (product.titleHe.trim().length === 0) {
+    ctx.note("Skipped the NAS banner: this product has no Hebrew name");
+    return;
+  }
+
+  const wanted = planNasBanner(existingGeneratedKinds(product));
+  if (wanted.length === 0) {
+    ctx.note("This product already has a NAS banner - delete it to make a new one");
+    return;
+  }
+
+  await produceImages(ctx, state, { product, supplierImages, research, wanted });
+}
+
+/**
+ * Draws every planned image and commits the ones that come back.
+ *
+ * Shared by the full marketing mix and the banner-only run: what an image looks
+ * like has to depend on its kind and nothing else, or the same button would
+ * produce a different picture depending on which run made it.
+ */
+async function produceImages(
+  ctx: PipelineContext,
+  state: PipelineState,
+  {
+    product,
+    supplierImages,
+    research,
+    wanted,
+  }: {
+    product: Product;
+    supplierImages: ProductImage[];
+    research: ResearchResult;
+    wanted: PlannedImage[];
+  }
+): Promise<void> {
   if (wanted.length === 0) return;
 
   // One reference for the whole set, chosen by the research stage as the clearest

@@ -39,7 +39,7 @@ export type ImageKind =
   | 'product_use'
   | 'feature'
   /** Lifestyle photo carrying a problem-to-solution headline and a call to action. */
-  | 'solution'
+  | 'nasbanner'
   | 'size'
   | 'color'
   | 'installation';
@@ -47,9 +47,9 @@ export type ImageKind =
 /**
  * The kinds the budgeted marketing mix cycles through, in the order it makes them.
  *
- * 'solution' is deliberately NOT here. It is made exactly once per product,
- * outside this cycle - see planSolutionBanner. Adding it here would mean a budget
- * of eight produced two of them.
+ * 'nasbanner' is deliberately NOT here. It is made exactly once per product,
+ * outside this cycle - see planNasBanner. Adding it here would mean a budget of
+ * eight produced two of them.
  */
 export const GENERATED_KINDS: ImageKind[] = ['feature', 'product_use', 'lifestyle'];
 
@@ -58,11 +58,29 @@ export const KIND_LABELS: Record<ImageKind, string> = {
   lifestyle: 'Lifestyle',
   product_use: 'In use',
   feature: 'Feature',
-  solution: 'Problem/Solution',
+  nasbanner: 'NAS banner',
   size: 'Size',
   color: 'Colors',
   installation: 'Installation',
 };
+
+/**
+ * Kind values written under an older name, mapped to what that kind is called now.
+ *
+ * 'nasbanner' was 'solution'. Migration 013 rewrites the stored rows, but `kind`
+ * is a VARCHAR with no constraint behind it, so a row can still arrive spelled the
+ * old way - from a database the migration has not been run against yet, or from a
+ * backup restored later. Mapping on read means one name reaches the rest of the
+ * code, so the label, the tag and the "already has one" check in planNasBanner all
+ * treat an old image as the banner it is.
+ */
+const RENAMED_KINDS: Record<string, ImageKind> = {
+  solution: 'nasbanner',
+};
+
+/** The current name for a stored `kind`. Unknown values pass through untouched. */
+export const normalizeKind = (kind: string | null): ImageKind | null =>
+  kind == null ? null : RENAMED_KINDS[kind] ?? (kind as ImageKind);
 
 export type ImageTag =
   | 'main product'
@@ -194,9 +212,48 @@ export const STAGE_LABELS: Record<JobStage, string> = {
   generate: 'Generating new images',
 };
 
+/**
+ * What a job row's `type` says the run is.
+ *
+ * A free VARCHAR column rather than an enum, so these are the values written now
+ * rather than the only ones that can appear: 'identify_product' is what rows
+ * predating the pipeline carry, and they still render.
+ *
+ * Each stage of the pipeline can also be run on its own, which is what all but
+ * the first two are: the same stage code, queued by itself. Shared with the
+ * browser because the type is what tells the progress tracker which of its steps
+ * a running job belongs to.
+ */
+export const JOB_ENRICH_PRODUCT = 'enrich_product';
+export const JOB_IDENTIFY_PRODUCT = 'identify_product';
+export const JOB_RESEARCH = 'research_product';
+export const JOB_ENHANCE = 'enhance_images';
+export const JOB_GENERATE = 'generate_images';
+export const JOB_NAS_BANNER = 'generate_nasbanner';
+
+/**
+ * What a caller asks to run, and the job type it queues.
+ *
+ * The API speaks these short names (`POST /api/products/:id/jobs?run=enhance`)
+ * rather than job types, so the wire stays readable and the stored type stays an
+ * implementation detail. 'all' is the whole pipeline - what the Run button does.
+ */
+export type JobRun = 'all' | 'research' | 'enhance' | 'generate' | 'banner';
+
+export const JOB_TYPE_BY_RUN: Record<JobRun, string> = {
+  all: JOB_ENRICH_PRODUCT,
+  research: JOB_RESEARCH,
+  enhance: JOB_ENHANCE,
+  generate: JOB_GENERATE,
+  banner: JOB_NAS_BANNER,
+};
+
+export const isJobRun = (value: string): value is JobRun => value in JOB_TYPE_BY_RUN;
+
 export interface Job {
   id: number;
   productId: number;
+  /** One of the JOB_* values above, or an older string from a historic row. */
   type: string;
   status: JobStatus;
   /** Which stage is running now. Null before the first stage / after finishing. */
@@ -267,6 +324,12 @@ export interface ProductResearch {
   /** Colour versions visible in the supplier photos. Empty when the product only
    *  appears in one colour, and absent on rows written before this was recorded. */
   colorVariants?: ColorVariant[];
+  /** How the product physically looks, as the model that saw the photos described
+   *  it. Feeds the image prompts; absent on rows written before it was stored. */
+  appearance?: string;
+  /** Index into the supplier photos of the clearest one, used as the reference a
+   *  generated image is drawn from. Absent on older rows. */
+  bestImageIndex?: number;
 }
 
 export interface Product {

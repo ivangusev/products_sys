@@ -26,10 +26,11 @@ import {
   getImageModel,
 } from "./db/settings.js";
 import { listActiveJobs, getActiveJobForProduct } from "./db/jobs.js";
+import { JOB_TYPE_BY_RUN, isJobRun } from "./src/types.js";
 import {
   configureRunner,
   initRunner,
-  enqueueIdentifyJob,
+  enqueueJob,
   stopJob,
   JobConflictError,
 } from "./server/jobs/runner.js";
@@ -121,7 +122,7 @@ const upload = multer({
 ]);
 
 // DEFERRED: these capabilities describe data the schema does not carry yet
-// (tags, colors, sizes, dimensions, WooCommerce sync, NasBridge results).
+// (colors, sizes, dimensions, WooCommerce sync).
 // The routes stay mounted and the UI keeps its buttons so the layout remains a
 // reference, but they refuse rather than fabricating unpersistable state.
 const notImplemented = (feature: string) => (_req: express.Request, res: express.Response) => {
@@ -433,20 +434,30 @@ async function startServer() {
   });
 
   // 7. Jobs.
-  // Enqueue product identification. This is what the "Run" button calls, and what
-  // the upload modal calls once a newly created product's files have all landed.
+  // Enqueues a run. `?run=` picks which: absent or 'all' is the whole pipeline -
+  // what the "Run" button calls, and what the upload modal calls once a newly
+  // created product's files have all landed - and the rest are the individual
+  // steps of the progress tracker, each queued and followed the same way.
   app.post("/api/products/:id/jobs", async (req, res) => {
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ success: false, error: "Invalid product id" });
+
+    const run = req.query.run === undefined ? "all" : String(req.query.run);
+    if (!isJobRun(run)) {
+      return res.status(400).json({
+        success: false,
+        error: `Unknown run '${run}'. Expected one of: ${Object.keys(JOB_TYPE_BY_RUN).join(", ")}`,
+      });
+    }
 
     try {
       const product = await getProduct(id);
       if (!product) {
         return res.status(404).json({ success: false, error: "Product not found" });
       }
-      // Every stage selects raw supplier photographs, so a product holding only
-      // videos would run three stages over nothing - and still pay for the
-      // research call. The Run button is disabled in that state; this is what
+      // Every stage works from raw supplier photographs, so a product holding
+      // only videos would run over nothing - and a full run would still pay for
+      // the research call. The buttons are disabled in that state; this is what
       // makes it true.
       if (!product.images.some((img) => img.source === "raw_supplier")) {
         return res.status(400).json({
@@ -455,7 +466,7 @@ async function startServer() {
             "This product has no supplier photos to work from. Videos are not processed by the pipeline.",
         });
       }
-      const job = await enqueueIdentifyJob(id);
+      const job = await enqueueJob(id, JOB_TYPE_BY_RUN[run]);
       res.json({ success: true, job });
     } catch (err: any) {
       if (err instanceof JobConflictError) {
@@ -723,7 +734,6 @@ async function startServer() {
   app.post("/api/products/:id/images", notImplemented("Adding an image by URL"));
   app.post("/api/products/:id/images/batch", notImplemented("Batch image import"));
   app.post("/api/products/:id/ai-enhance-all", notImplemented("AI enhance all"));
-  app.post("/api/products/:id/nasbridge-pipeline", notImplemented("The NasBridge pipeline"));
   app.post("/api/products/:id/auto-final-set", notImplemented("Auto final set curation"));
 
   app.get("/api/woocommerce/config", notImplemented("WooCommerce configuration"));

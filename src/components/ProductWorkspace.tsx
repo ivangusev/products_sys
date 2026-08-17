@@ -44,6 +44,11 @@ import {
   isPipelineInput,
   KIND_LABELS,
   STAGE_LABELS,
+  JobRun,
+  JOB_RESEARCH,
+  JOB_ENHANCE,
+  JOB_GENERATE,
+  JOB_NAS_BANNER,
 } from '../types';
 import { ImageImproveModal } from './ImageImproveModal';
 import { ImageLightbox } from './ImageLightbox';
@@ -60,8 +65,9 @@ interface ProductWorkspaceProps {
   onUpdateProduct: (updated: Product) => void;
   /** Replaces a product with the copy the server returned. */
   onApplyProduct: (product: Product) => void;
-  /** Starts identification. Resolves to an error message, or null on success. */
-  onRunJob: (productId: number) => Promise<string | null>;
+  /** Starts a run - the whole pipeline, or one step of it. Resolves to an error
+   *  message, or null on success. */
+  onRunJob: (productId: number, run?: JobRun) => Promise<string | null>;
   onStopJob: (jobId: number) => Promise<string | null>;
   onOpenUploadModal?: () => void;
   onRequestDeleteProduct?: (product: Product) => void;
@@ -85,9 +91,11 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'images' | 'specs' | 'woocommerce'>('images');
   const [imageFilter, setImageFilter] =
-    useState<'all' | 'final' | 'raw' | 'ai' | 'nasbridge'>('all');
+    useState<'all' | 'final' | 'raw' | 'ai' | 'banner'>('all');
   const [isZipping, setIsZipping] = useState(false);
   const [jobActionError, setJobActionError] = useState<string | null>(null);
+  // True from the click until the server has accepted (or refused) a run.
+  const [isStartingRun, setIsStartingRun] = useState(false);
 
   // Scroll-to-top button for this tab's own scroll container (the <main>
   // below, not the window) - the product page can run long once a product
@@ -107,10 +115,48 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   const [newColorHex, setNewColorHex] = useState('#3b82f6');
   const [newSizeInput, setNewSizeInput] = useState('');
 
-  // The enrichment job. isEnhancing drives the existing "running" styling in
-  // the workflow bar, so the live job state feeds straight into it.
+  // The product's job. A product only ever has one active at a time.
   const job = product?.job ?? null;
-  const isEnhancing = isJobActive(job);
+  const isJobRunning = isJobActive(job);
+
+  /**
+   * Which step of the tracker a running job belongs to.
+   *
+   * By type rather than by stage, because a single-step run reports the same
+   * stage name the full run does - the banner run reports 'generate' like the
+   * mix does. The full run is the one case with no type of its own to go on, so
+   * there its stage is what says where it has got to.
+   */
+  const activeStep: JobRun | null = (() => {
+    if (!isJobRunning) return null;
+    switch (job?.type) {
+      case JOB_RESEARCH:
+        return 'research';
+      case JOB_ENHANCE:
+        return 'enhance';
+      case JOB_GENERATE:
+        return 'generate';
+      case JOB_NAS_BANNER:
+        return 'banner';
+      default:
+        // A queued full run has no stage yet, and it starts with research.
+        return job?.stage === 'enhance'
+          ? 'enhance'
+          : job?.stage === 'generate'
+          ? 'generate'
+          : 'research';
+    }
+  })();
+
+  /** What to call the running step when explaining why the others are blocked. */
+  const RUN_LABELS: Record<JobRun, string> = {
+    all: 'The full run',
+    research: 'Research',
+    enhance: 'Photo enhancement',
+    generate: 'Image generation',
+    banner: 'The banner run',
+  };
+  const activeLabel = activeStep ? RUN_LABELS[activeStep] : 'A run';
 
   // "Verifying 2 of 5" rather than an undifferentiated spinner - a full run takes
   // minutes, so which stage it is on is the only useful progress signal there is.
@@ -120,10 +166,24 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     return job.stageTotal > 0 ? `${base} ${job.stageIndex}/${job.stageTotal}` : base;
   })();
 
-  const handleRun = async () => {
-    if (!product) return;
-    setJobActionError(await onRunJob(product.id));
+  // The Run button runs everything; each tracker step runs only itself.
+  //
+  // isStartingRun closes the window between the click and the job's first event
+  // arriving: until the server has answered, `job` is still whatever it was, so
+  // without this every other step is briefly clickable and the second click gets
+  // a 409 back from the server instead of being prevented.
+  const handleRun = async (run: JobRun = 'all') => {
+    if (!product || isStartingRun) return;
+    setIsStartingRun(true);
+    try {
+      setJobActionError(await onRunJob(product.id, run));
+    } finally {
+      setIsStartingRun(false);
+    }
   };
+
+  // A job is under way, or about to be: nothing else may be started.
+  const isRunBlocked = isJobRunning || isStartingRun;
 
   const handleStop = async () => {
     if (!job) return;
@@ -132,11 +192,9 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
   // DEFERRED: the remaining pipeline routes return 501, so these never run. They
   // are kept as inert stubs so the surrounding layout still renders.
-  const isNasBridgeRunning = false;
   const isAutoFinalSetRunning = false;
   const isDelivering = false;
   const noop = () => {};
-  const handleNasBridge = noop;
   const handleAutoFinalSet = noop;
   const handleDeliverToWoo = noop;
   const handleAddColor = noop;
@@ -247,7 +305,11 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
       img.source === 'gpt_enhanced' ||
       img.source === 'gpt_created' ||
       img.source === 'nanobanana',
-    nasbridge: (img) => img.source === 'nasbridge',
+    // The one banner the BANNER step makes. By kind, not by source: it is a
+    // gpt_created image like the rest of the mix, and what sets it apart is what
+    // it depicts. Rows made before the kind was renamed are mapped to the current
+    // name as they are read, so an old banner lands under this tab too.
+    banner: (img) => img.kind === 'nasbanner',
   };
 
   const countMatching = (key: string) => product.images.filter(FILTERS[key]).length;
@@ -561,59 +623,108 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
           {/* Workflow Progress / Step Indication Bar */}
           {(() => {
-            const hasGptImages = product.images.some(
-              img =>
-                img.source === 'gpt_enhanced' ||
-                img.source === 'gpt_created' ||
-                img.source === 'nanobanana'
-            );
-            const hasNasImages = product.images.some(img => img.source === 'nasbridge');
+            const hasNasBanner = product.images.some(img => img.kind === 'nasbanner');
             // Deliberately NOT keyed off finalSetImages.length: starring an image
             // into the final set is a manual curation action, unrelated to whether
-            // the (still-deferred) NAS/auto-final-set pipeline steps have run.
+            // the pipeline steps / the (still-deferred) auto-final-set have run.
             const isReady = product.status === 'final_set_ready' || product.status === 'delivered';
 
             type StepState = 'finished' | 'active' | 'pending';
-            let step1State: StepState = 'finished'; // Draft always finished when item exists
-            let step2State: StepState = 'pending';
-            let step3State: StepState = 'pending';
-            let step4State: StepState = 'pending';
 
-            // Step 2 is the whole enrichment run. It is keyed off the job rather
-            // than off any particular image source, because a legitimate run can
-            // end with no generated images at all (a product that warrants none,
-            // or a re-run with nothing left to add) and that is still finished.
-            if (isEnhancing) {
-              step2State = 'active';
-            } else if (
-              job?.status === 'succeeded' ||
-              product.title.trim() ||
-              hasGptImages ||
-              hasNasImages ||
-              isReady
-            ) {
-              step2State = 'finished';
-            }
+            /**
+             * What each step has to show for itself.
+             *
+             * Keyed off what is in the database rather than off the last job,
+             * now that the steps run separately: a run of one step says nothing
+             * about whether the others have ever happened, and the point of the
+             * tracker is to show which of them have.
+             *
+             * The generated mix deliberately ignores the banner, which has its
+             * own step - otherwise making the banner would mark generation done.
+             */
+            const done: Record<JobRun, boolean> = {
+              all: isReady,
+              research: Boolean(product.research) || product.title.trim().length > 0,
+              enhance: product.images.some(img => img.source === 'gpt_enhanced'),
+              generate: product.images.some(
+                img =>
+                  (img.source === 'gpt_created' && img.kind !== 'nasbanner') ||
+                  img.source === 'nanobanana'
+              ),
+              banner: hasNasBanner,
+            };
 
-            // DEFERRED: steps 3 and 4 are the NasBridge/final-set pipelines, which
-            // still return 501, so they stay pending rather than faking progress.
-            if (isNasBridgeRunning) {
-              step3State = 'active';
-            } else if (hasNasImages || isReady) {
-              step3State = 'finished';
-            }
+            const stepState = (step: JobRun): StepState =>
+              activeStep === step ? 'active' : done[step] || isReady ? 'finished' : 'pending';
 
-            if (isReady) {
-              step4State = 'finished';
-            } else if (step3State === 'finished') {
-              step4State = 'active';
-            }
+            const step1State: StepState = 'finished'; // Draft: the product exists
+            const researchState = stepState('research');
+            const enhanceState = stepState('enhance');
+            const generateState = stepState('generate');
+            const bannerState = stepState('banner');
+
+            // The last step is WooCommerce delivery, which is not built yet - its
+            // route still returns 501. So it is pending until the product is
+            // actually marked delivered, and never 'active': having finished the
+            // step before it is not progress on this one.
+            const step4State: StepState = isReady ? 'finished' : 'pending';
+
+            /**
+             * The runnable steps, in pipeline order.
+             *
+             * One node each, all the same markup: they differ only in what they
+             * run, what they draw and when they count as done. The Run button
+             * above does all four in order; these are for doing one of them.
+             */
+            const runSteps: Array<{
+              run: JobRun;
+              label: string;
+              icon: React.ReactNode;
+              state: StepState;
+              title: string;
+            }> = [
+              {
+                run: 'research',
+                label: 'research',
+                icon: <Eye className="w-3.5 h-3.5" />,
+                state: researchState,
+                title:
+                  'Identify the product, find it online and name it in Hebrew. ' +
+                  'The one step that costs a text call rather than an image.',
+              },
+              {
+                run: 'enhance',
+                label: 'enhance photos',
+                icon: <Wand2 className="w-3.5 h-3.5" />,
+                state: enhanceState,
+                title:
+                  'Redraw and square every supplier photo that has no enhanced version yet',
+              },
+              {
+                run: 'generate',
+                label: 'generate images',
+                icon: <Sparkles className="w-3.5 h-3.5" />,
+                state: generateState,
+                title:
+                  'Generate the marketing images this product is still missing ' +
+                  '(the banner has its own step)',
+              },
+              {
+                run: 'banner',
+                label: 'BANNER',
+                icon: <Layers className="w-3.5 h-3.5" />,
+                state: bannerState,
+                title: hasNasBanner
+                  ? 'This product already has a NAS banner - delete it to make a new one'
+                  : 'Generate the NAS banner',
+              },
+            ];
 
             // Global Process Status Summary
             let overallStatusText = 'Stopped / Idle';
             let overallStatusColor = 'bg-slate-100 text-slate-700 border-slate-200';
 
-            if (isEnhancing || isNasBridgeRunning) {
+            if (isJobRunning) {
               // While a run is live the stage is far more informative than the
               // fact that something is happening.
               overallStatusText = stageLabel || 'Process Active';
@@ -624,7 +735,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             } else if (job?.status === 'failed') {
               overallStatusText = 'Enrichment Failed';
               overallStatusColor = 'bg-red-50 text-red-700 border-red-200';
-            } else if (step2State === 'finished' || step3State === 'finished') {
+            } else if (researchState === 'finished' || generateState === 'finished') {
               overallStatusText = 'Enriched';
               overallStatusColor = 'bg-amber-50 text-amber-700 border-amber-200';
             }
@@ -639,7 +750,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                   </span>
                   <div className="flex items-center gap-2">
                     <div className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold flex items-center gap-1.5 border ${overallStatusColor}`}>
-                      {(isEnhancing || isNasBridgeRunning) ? (
+                      {isJobRunning ? (
                         <span className="relative flex h-2 w-2">
                           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75"></span>
                           <span className="relative inline-flex rounded-full h-2 w-2 bg-indigo-600"></span>
@@ -652,7 +763,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                       <span>{overallStatusText}</span>
                     </div>
 
-                    {isEnhancing ? (
+                    {isJobRunning ? (
                       <button
                         onClick={handleStop}
                         className="px-2.5 py-0.5 bg-red-600 hover:bg-red-700 text-white rounded-md text-[10px] font-bold flex items-center gap-1 shadow-2xs transition-colors"
@@ -663,8 +774,8 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                       </button>
                     ) : (
                       <button
-                        onClick={handleRun}
-                        disabled={pipelineInputCount === 0}
+                        onClick={() => handleRun()}
+                        disabled={pipelineInputCount === 0 || isStartingRun}
                         className="px-2.5 py-0.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-md text-[10px] font-bold flex items-center gap-1 shadow-2xs transition-colors"
                         title={
                           pipelineInputCount === 0
@@ -681,8 +792,8 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                 </div>
 
                 {/* Stepper Visual Nodes & Lines (Compact Indigo & Emerald circle style) */}
-                <div className="relative flex items-center justify-between max-w-2xl mx-auto py-1">
-                  
+                <div className="relative flex items-center justify-between max-w-3xl mx-auto py-1">
+
                   {/* Step 1: Draft */}
                   <div className="flex flex-col items-center relative z-10 text-center w-20 group">
                     <div className="relative">
@@ -693,95 +804,69 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                     <span className="text-[11px] font-bold text-slate-800 mt-1">draft</span>
                   </div>
 
-                  {/* Connecting Line 1 -> 2 */}
-                  <div className="flex-1 h-1 mx-1 -mt-3.5 relative">
-                    <div className={`h-full rounded-full transition-all ${
-                      step2State !== 'pending' ? 'bg-indigo-600' : 'border-t-2 border-dashed border-slate-300 bg-transparent'
-                    }`} />
-                  </div>
+                  {/* One node per runnable step, each preceded by the line that
+                      reaches it. Clicking a node runs that step alone. */}
+                  {runSteps.map(step => (
+                    <React.Fragment key={step.run}>
+                      <div className="flex-1 h-1 mx-1 -mt-3.5 relative">
+                        <div className={`h-full rounded-full transition-all ${
+                          step.state !== 'pending' ? 'bg-indigo-600' : 'border-t-2 border-dashed border-slate-300 bg-transparent'
+                        }`} />
+                      </div>
 
-                  {/* Step 2: images analyze & enhance by GPT */}
-                  <div className="flex flex-col items-center relative z-10 text-center w-36 group">
-                    <div className="relative">
-                      {step2State === 'active' && (
-                        <span className="absolute -inset-1 rounded-full bg-indigo-500/50 animate-ping opacity-75" />
-                      )}
-                      <button
-                        onClick={handleRun}
-                        disabled={isEnhancing || pipelineInputCount === 0}
-                        className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
-                          step2State === 'active'
-                            ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-500 ring-offset-1 animate-pulse'
-                            : step2State === 'finished'
-                            ? 'bg-indigo-600 text-white shadow-xs ring-1 ring-indigo-200'
-                            : 'bg-white text-slate-400 border border-slate-300 hover:border-indigo-400 hover:text-indigo-600'
-                        }`}
-                        title="Identify, source, optimize and generate images with GPT"
-                      >
-                        <Wand2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <span className="text-[11px] font-bold text-slate-800 mt-1 leading-tight text-center max-w-[120px]">
-                      {step2State === 'active' && stageLabel
-                        ? stageLabel
-                        : 'identify & enhance by GPT'}
-                    </span>
-                  </div>
+                      <div className="flex flex-col items-center relative z-10 text-center w-24 group">
+                        <div className="relative">
+                          {step.state === 'active' && (
+                            <span className="absolute -inset-1 rounded-full bg-indigo-500/50 animate-ping opacity-75" />
+                          )}
+                          <button
+                            onClick={() => handleRun(step.run)}
+                            disabled={isRunBlocked || pipelineInputCount === 0}
+                            className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
+                              step.state === 'active'
+                                ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-500 ring-offset-1 animate-pulse'
+                                : step.state === 'finished'
+                                ? 'bg-indigo-600 text-white shadow-xs ring-1 ring-indigo-200'
+                                : 'bg-white text-slate-400 border border-slate-300 hover:border-indigo-400 hover:text-indigo-600'
+                            }`}
+                            title={
+                              pipelineInputCount === 0
+                                ? 'Upload a supplier photo first - videos are not processed by the pipeline'
+                                : isRunBlocked
+                                ? `${activeLabel} is running - stop it before starting another step`
+                                : step.title
+                            }
+                          >
+                            {step.icon}
+                          </button>
+                        </div>
+                        <span className="text-[11px] font-bold text-slate-800 mt-1 leading-tight text-center max-w-[96px]">
+                          {step.state === 'active' && stageLabel ? stageLabel : step.label}
+                        </span>
+                      </div>
+                    </React.Fragment>
+                  ))}
 
-                  {/* Connecting Line 2 -> 3 */}
-                  <div className="flex-1 h-1 mx-1 -mt-3.5 relative">
-                    <div className={`h-full rounded-full transition-all ${
-                      step3State !== 'pending' ? 'bg-indigo-600' : 'border-t-2 border-dashed border-slate-300 bg-transparent'
-                    }`} />
-                  </div>
-
-                  {/* Step 3: NAS */}
-                  <div className="flex flex-col items-center relative z-10 text-center w-20 group">
-                    <div className="relative">
-                      {step3State === 'active' && (
-                        <span className="absolute -inset-1 rounded-full bg-indigo-500/50 animate-ping opacity-75" />
-                      )}
-                      <button
-                        onClick={handleNasBridge}
-                        disabled={isNasBridgeRunning}
-                        className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
-                          step3State === 'active'
-                            ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-500 ring-offset-1 animate-pulse'
-                            : step3State === 'finished'
-                            ? 'bg-indigo-600 text-white shadow-xs ring-1 ring-indigo-200'
-                            : 'bg-white text-slate-400 border border-slate-300 hover:border-indigo-400 hover:text-indigo-600'
-                        }`}
-                        title="Click to run NAS Pipeline"
-                      >
-                        <Layers className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <span className="text-[11px] font-bold text-slate-800 mt-1">NAS</span>
-                  </div>
-
-                  {/* Connecting Line 3 -> 4 */}
+                  {/* Connecting Line -> ready */}
                   <div className="flex-1 h-1 mx-1 -mt-3.5 relative">
                     <div className={`h-full rounded-full transition-all ${
                       step4State === 'finished' ? 'bg-emerald-600' : 'border-t-2 border-dashed border-slate-300 bg-transparent'
                     }`} />
                   </div>
 
-                  {/* Step 4: Ready */}
+                  {/* Last step: WooCommerce delivery. DEFERRED - the route
+                      returns 501, so the node is disabled rather than clickable. */}
                   <div className="flex flex-col items-center relative z-10 text-center w-20 group">
                     <div className="relative">
-                      {step4State === 'active' && (
-                        <span className="absolute -inset-1 rounded-full bg-indigo-500/50 animate-ping opacity-75" />
-                      )}
                       <button
                         onClick={handleAutoFinalSet}
-                        className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
-                          step4State === 'active'
-                            ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-500 ring-offset-1 animate-pulse'
-                            : step4State === 'finished'
+                        disabled
+                        className={`w-8 h-8 rounded-full flex items-center justify-center transition-all cursor-not-allowed ${
+                          step4State === 'finished'
                             ? 'bg-emerald-600 text-white shadow-xs ring-1 ring-emerald-200'
-                            : 'bg-white text-slate-400 border border-slate-300 hover:border-emerald-400 hover:text-emerald-600'
+                            : 'bg-white text-slate-300 border border-slate-300'
                         }`}
-                        title="Click to auto-curate final set & mark ready"
+                        title={DEFERRED_TITLE}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                       </button>
@@ -896,14 +981,14 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                 </button>
 
                 <button
-                  onClick={() => setImageFilter('nasbridge')}
+                  onClick={() => setImageFilter('banner')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    imageFilter === 'nasbridge'
+                    imageFilter === 'banner'
                       ? 'bg-blue-600 text-white'
                       : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
                   }`}
                 >
-                  NAS ({product.images.filter(i => i.source === 'nasbridge').length})
+                  BANNER ({countMatching('banner')})
                 </button>
               </div>
 

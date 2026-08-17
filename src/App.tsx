@@ -4,7 +4,7 @@ import { ProductWorkspace } from './components/ProductWorkspace';
 import { MultiFileUploadModal } from './components/MultiFileUploadModal';
 import { DeleteProductConfirmModal } from './components/DeleteProductConfirmModal';
 import { SettingsModal, AppSettings, SettingsUpdate } from './components/SettingsModal';
-import { Product, ProductSummary, Job, JobEvent } from './types';
+import { Product, ProductSummary, Job, JobEvent, JobRun } from './types';
 // How an incoming update is folded into what is already on screen - the rules
 // that decide whether a REST response or a job event is the newer truth. See
 // productState.ts; they are separated out because they are unit-testable and
@@ -414,9 +414,9 @@ export default function App() {
 
   // Job actions. The resulting status arrives over SSE, so these only need to
   // surface a failure to start/stop.
-  const handleRunJob = async (productId: number): Promise<string | null> => {
+  const startJob = async (url: string): Promise<string | null> => {
     try {
-      const res = await fetch(`/api/products/${productId}/jobs`, { method: 'POST' });
+      const res = await fetch(url, { method: 'POST' });
       const data = await res.json();
       if (data.success && data.job) {
         // Through the same merge as an event: the job's first SSE event can
@@ -430,6 +430,14 @@ export default function App() {
       return 'Could not reach the server.';
     }
   };
+
+  // `run` picks the whole pipeline or a single step of it; they all queue the
+  // same way, so the tracker follows a one-step run exactly as it follows a full
+  // one.
+  const handleRunJob = (
+    productId: number,
+    run: JobRun = 'all'
+  ): Promise<string | null> => startJob(`/api/products/${productId}/jobs?run=${run}`);
 
   const handleStopJob = async (jobId: number): Promise<string | null> => {
     try {
@@ -516,8 +524,8 @@ export default function App() {
         />
 
         {/* Central Workspace Detail View */}
-        {/* DEFERRED: the AI pipeline / WooCommerce callbacks are gone -
-            those routes return 501 and their buttons render disabled. */}
+        {/* DEFERRED: the WooCommerce / final-set callbacks are gone - those
+            routes return 501 and their buttons render disabled. */}
         <ProductWorkspace
           product={openProduct}
           isLoadingProduct={isLoadingProduct}
