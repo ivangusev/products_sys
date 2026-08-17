@@ -802,12 +802,88 @@ export async function researchProduct(opts: {
 }
 
 // ---------------------------------------------------------------------------
+// Casting
+// ---------------------------------------------------------------------------
+
+/**
+ * Who is allowed to appear in any picture this store publishes.
+ *
+ * The products come from Chinese suppliers, so every raw photo was shot for a
+ * Chinese market and the people in it were cast for that market. The store sells
+ * to Israeli shoppers, and a gallery of models who visibly are not the customer
+ * reads as a drop-shipped listing rather than a local shop - so the cast is
+ * localised in the same breath as the captions are translated into Hebrew.
+ *
+ * Stated in one place and shared by the enhancement, generation and manual-edit
+ * prompts, because the images it governs sit side by side on one product page:
+ * an enhanced supplier photo next to a generated lifestyle scene next to the
+ * banner. Casting each of those separately is how a single listing ends up
+ * showing three unrelated sets of people.
+ *
+ * "Diverse" here is not decoration - it is accuracy. Israel is a country of very
+ * mixed appearance, so a single narrow look would be as wrong as the one being
+ * replaced.
+ */
+const CAST_LOOK = [
+  "they must look like this store's customers: Israeli, Mediterranean, Middle",
+  "Eastern, European or otherwise international in appearance. Draw on the real",
+  "variety of people in Israel - complexions from fair to olive to brown, hair from",
+  "light to black and straight to curly, a range of ages and builds. Do NOT depict",
+  "East Asian or Chinese models.",
+].join("\n");
+
+/**
+ * Casting direction for a newly generated image.
+ *
+ * The reference-photograph clause is the load-bearing one. Generation is seeded
+ * with a real supplier photo, and the surrounding prompt tells the model to
+ * reproduce what it sees there faithfully - which, left unqualified, invites it
+ * to reproduce the supplier's model along with the product.
+ */
+const PEOPLE_STYLE = [
+  "PEOPLE IN THE IMAGE:",
+  "",
+  "Whenever anyone is visible - a whole figure, a face, or only a pair of hands -",
+  CAST_LOOK,
+  "",
+  "- Take the PRODUCT from the reference photographs and nothing else. Never copy a",
+  "  person, a face, a hand, a skin tone or a body from a reference photograph: those",
+  "  photos were shot for Chinese suppliers and their casting does not carry over.",
+  "- Everyday contemporary clothing suited to an Israeli home - no traditional,",
+  "  regional or period costume, and no religious dress unless the product itself is",
+  "  religious.",
+  "- Anatomy must be correct: five fingers, a natural grip, no distorted, duplicated",
+  "  or missing limbs. If a face cannot be rendered convincingly at this size, frame",
+  "  it out - crop above the shoulders, turn the person away, or show hands only -",
+  "  rather than render it badly.",
+].join("\n");
+
+/**
+ * Which kinds can put a person in frame, and therefore need the casting above.
+ *
+ * Kept explicit rather than inferred from the briefs: 'feature' and 'color' state
+ * that nobody appears at all, and handing them casting direction would read as
+ * permission to add someone.
+ */
+const KIND_MAY_SHOW_PEOPLE: Record<ImageKind, boolean> = {
+  main: false,
+  lifestyle: true,
+  product_use: true,
+  feature: false,
+  nasbanner: true,
+  size: false,
+  color: false,
+  installation: false,
+};
+
+// ---------------------------------------------------------------------------
 // Stage 4 - enhancement
 // ---------------------------------------------------------------------------
 
 const ENHANCE_PROMPT = [
-  "Enhance this product photograph for an Israeli online store listing. Two jobs:",
-  "improve the image quality, and translate the overlaid captions into Hebrew.",
+  "Enhance this product photograph for an Israeli online store listing. Three jobs:",
+  "improve the image quality, recast any person shown, and translate the overlaid",
+  "captions into Hebrew.",
   "",
   "Improve the image quality: increase sharpness and fine detail, reduce noise,",
   "grain and JPEG artefacts, correct exposure and white balance, make the colours",
@@ -816,11 +892,28 @@ const ENHANCE_PROMPT = [
   "",
   "Keep the photograph itself as it is. Do not restyle it, do not relight it as a",
   "studio shot, do not replace or remove the background, and do not move, rotate or",
-  "recompose the product. The framing and the setting stay the same.",
+  "recompose the product. The framing and the setting stay the same. The only things",
+  "you may change are who any person in it is, and the overlaid captions - both",
+  "covered below.",
   "",
   "Do NOT change the product. Preserve exactly: its shape and proportions, every logo",
   "and brand mark, the number and position of every button, port, vent and connector,",
   "the colour, the material and the finish.",
+  "",
+  "RECAST ANY PERSON IN THE PHOTOGRAPH. This image is for an Israeli store.",
+  "",
+  "If any person is visible - a whole figure, a face, an arm, or just a hand holding",
+  `the product - ${CAST_LOOK}`,
+  "",
+  "Change ONLY who they are. Everything else about them stays exactly as photographed:",
+  "the same pose and gesture, the same position and scale in the frame, the same body",
+  "proportions, the same direction of gaze, the same hands in the same grip on the",
+  "product, the same clothing in the same colours and cut, the same lighting falling",
+  "on them and the same shadows cast. Facial features, hair and skin tone change to",
+  "suit the new person; nothing else in the picture moves. Hands stay anatomically",
+  "correct - five fingers, a natural grip.",
+  "",
+  "If nobody is visible in the photograph, do not add anyone.",
   "",
   "TRANSLATE THE OVERLAY TEXT ONLY. This image is for an Israeli store.",
   "",
@@ -850,13 +943,19 @@ const ENHANCE_PROMPT = [
   "If the photograph has no overlay text at all, change no text whatsoever - just",
   "improve the image quality.",
   "",
-  "The result must look like the same photograph, taken with a better camera, with any",
-  "added-on captions now in Hebrew.",
+  "The result must look like the same photograph, taken with a better camera, shot",
+  "with a local model, with any added-on captions now in Hebrew.",
 ].join("\n");
 
 /**
- * Improves a supplier photo and puts its overlaid captions into Hebrew, via
- * gpt-image-2.
+ * Improves a supplier photo, recasts anyone in it for the Israeli market, and
+ * puts its overlaid captions into Hebrew, via gpt-image-2.
+ *
+ * The recast is why this stage is not simply "keep the photograph as it is". A
+ * supplier photo that shows a person shows a person cast in China, and that photo
+ * goes onto the listing unchanged otherwise - so this is the only point at which
+ * it can be localised. It is scoped as tightly as the caption translation is:
+ * identity changes, the composition does not. See CAST_LOOK.
  *
  * The translation is the reason this has to be a generative call rather than a
  * sharp filter: rewriting wording baked into the pixels means repainting those
@@ -891,8 +990,13 @@ export async function enhanceImage(opts: {
 //
 // Triggered by the button on an image card, not by the enrichment run. The
 // user types an arbitrary instruction ("make the background pure white",
-// "remove the price sticker") and it is sent as-is - there is no house prompt
-// to follow, unlike enhanceImage or generateMarketingImage above.
+// "remove the price sticker") and that decides what the edit does - there is no
+// house brief for it, unlike enhanceImage or generateMarketingImage above.
+//
+// The one house rule that does still apply is casting. Every other path localises
+// who appears in the picture, and a hand-edited image publishes to the same
+// listing as the rest - so without this, "make the background white" would quietly
+// hand back a supplier's model on a white background.
 // ---------------------------------------------------------------------------
 
 /**
@@ -900,6 +1004,22 @@ export async function enhanceImage(opts: {
  * Same "edit" mechanics as enhanceImage, but the prompt comes from the person
  * looking at the image rather than being fixed by the pipeline.
  */
+/**
+ * The casting rule appended to a hand-typed instruction.
+ *
+ * Deliberately conditional and short. The user's instruction is the brief and
+ * this must not compete with it: it only says who a person is if the edit leaves
+ * one visible, and explicitly declines to put anyone in a picture that has none.
+ */
+const MANUAL_CAST_RULE = [
+  "",
+  "",
+  "Also, whatever the instruction above asks for: if a person is visible in the",
+  `result - a figure, a face, or just a hand - ${CAST_LOOK}`,
+  "Keep their pose, position, clothing and the composition as they are; only who",
+  "they are changes. If no person is visible, do not add one.",
+].join("\n");
+
 export async function improveImageWithPrompt(opts: {
   apiKey: string;
   imageModel: string;
@@ -907,15 +1027,19 @@ export async function improveImageWithPrompt(opts: {
   prompt: string;
   signal: AbortSignal;
 }): Promise<{ bytes: Buffer; prompt: string; usage: CallUsage }> {
+  // The instruction stays the brief; the casting rule rides along behind it. The
+  // caller stores what the user typed separately, so this does not rewrite it.
+  const prompt = opts.prompt + MANUAL_CAST_RULE;
+
   const { bytes, usage } = await imageTransport({
     apiKey: opts.apiKey,
     model: opts.imageModel,
-    prompt: opts.prompt,
+    prompt,
     images: [opts.image],
     signal: opts.signal,
   });
 
-  return { bytes, prompt: opts.prompt, usage };
+  return { bytes, prompt, usage };
 }
 
 // ---------------------------------------------------------------------------
@@ -952,10 +1076,11 @@ const KIND_BRIEFS: Record<ImageKind, string> = {
   lifestyle:
     "The product sitting naturally in a realistic Israeli home or workplace, in warm " +
     "natural light, as part of the room rather than the subject of a catalogue shot. " +
-    "A person may be partially in frame. No text of any kind.",
+    "A local person may be partially in frame. No text of any kind.",
   product_use:
     "A clear demonstration of the product performing its main task, close enough that " +
-    "what it does is immediately obvious. Hands may be in frame using it. No text.",
+    "what it does is immediately obvious. A local person's hands may be in frame " +
+    "using it. No text.",
   feature:
     "A promotional banner: the product shown large and clearly, a bold Hebrew headline " +
     "across the top naming its single most compelling selling point, and one or two " +
@@ -1001,6 +1126,9 @@ const BANNER_STYLE = [
   "- Callouts: thin rectangular outline, square corners, sitting near the part they",
   "  refer to, connected by a short straight thin line if needed. Never covering the",
   "  product.",
+  "- No people, no faces and no hands anywhere in the image - not in the scene and",
+  "  not carried over from the reference photograph. This banner is the product",
+  "  alone on its background.",
   "- No logos, badges, price tags, star ratings, seals, sale stickers, borders or",
   "  watermarks of any kind.",
 ].join("\n");
@@ -1028,7 +1156,7 @@ const NAS_BANNER_STYLE = [
   "- This is a PHOTOGRAPH first, not a graphic. A real, natural, warmly lit scene in",
   "  a realistic home fills the ENTIRE frame, edge to edge. No flat colour panel, no",
   "  studio backdrop, no cut-out product floating on a background.",
-  "- Show a person comfortably enjoying the RESULT this product gives them - relaxed,",
+  "- Show a local person comfortably enjoying the RESULT this product gives them - relaxed,",
   "  at ease, mid-moment, eyes often closed or gaze soft. The product is present, in",
   "  use or resting naturally to hand, but it does not have to dominate: the feeling",
   "  is the subject.",
@@ -1322,6 +1450,8 @@ export function buildGenerationPrompt(
     "The product must look exactly like the one in the reference photograph - same",
     "shape, colour, proportions, logos and details. Do not redesign it, do not",
     "invent features it does not have, and do not add branding it does not carry.",
+    "Copy the PRODUCT from the reference and nothing else: not its background, not",
+    "its styling, and not any person or hand appearing in it.",
     "",
     "TEXT RULES - these are strict:",
     "- Every word you write must be in HEBREW. No English words, phrases or",
@@ -1352,6 +1482,12 @@ export function buildGenerationPrompt(
       "captions, no labels, no graphic overlay of any kind - this image is purely the",
       "product in its setting."
     );
+  }
+
+  // Last, so it is the most recent thing the model read before drawing, and after
+  // the reference-photograph instructions it has to override.
+  if (KIND_MAY_SHOW_PEOPLE[kind]) {
+    lines.push("", PEOPLE_STYLE);
   }
 
   return lines.join("\n");

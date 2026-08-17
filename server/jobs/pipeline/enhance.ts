@@ -13,9 +13,14 @@ import {
 // Stage 4 - improve the quality of the supplier photos and square them.
 //
 // This is the only derived version a supplier photo gets: gpt-image-2 sharpens
-// and cleans up the picture without restyling it, then it goes through the same
-// sharp squaring step as everything else so the gallery is dimensionally
-// consistent.
+// and cleans up the picture without restyling it, recasts anyone in it for the
+// Israeli market, and puts the overlaid captions into Hebrew - then it goes
+// through the same sharp squaring step as everything else so the gallery is
+// dimensionally consistent.
+//
+// It is also the only chance to localise the people in a supplier photo. That
+// photo ships to the store otherwise untouched, so if the model in it is left
+// alone here, it is left alone for good.
 
 export async function runEnhance(
   ctx: PipelineContext,
