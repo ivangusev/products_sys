@@ -54,6 +54,9 @@ import {
   readImageFile,
   removeImageFile,
 } from "./server/jobs/images.js";
+// Shared with the enrichment pipeline on purpose: a manually improved photo and a
+// pipeline-enhanced one land in the same media library and should be named alike.
+import { productBaseName } from "./server/jobs/pipeline/context.js";
 import { getThumbnail, removeThumbnail } from "./server/thumbnails.js";
 import { VIDEO_FORMAT_LIST, isSupportedVideo, prepareVideo } from "./server/video.js";
 
@@ -794,7 +797,23 @@ async function startServer() {
         clearTimeout(timeout);
       }
 
-      const baseName = path.basename(image.filename, path.extname(image.filename));
+      // Named the way the enrichment pipeline names an enhanced photo - after the
+      // product's Hebrew name - rather than after the file that went in. An
+      // improved supplier upload is reclassified as gpt_enhanced just below, which
+      // makes it deliverable, and it arrived from the supplier called something
+      // like IMG_20240103_8873.jpg. Sending that to the store's media library is
+      // exactly what naming files after the product was meant to stop.
+      //
+      // A generated image keeps the stem it has: that is already the pipeline's
+      // SEO name, and it carries a word for what the picture shows
+      // (`...-במטבח`, `...-הפתרון`) that re-deriving from the product would throw
+      // away.
+      const product = await getProduct(id);
+      const baseName =
+        image.source === "gpt_created" || !product
+          ? path.basename(image.filename, path.extname(image.filename))
+          : productBaseName(product);
+
       const normalized = await normalizeToSquare(bytes, id, baseName);
 
       // Once a "Supplier Raw" / "Google Images" photo has been AI-edited it is no
