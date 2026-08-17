@@ -27,7 +27,8 @@ import {
   getImageModel,
 } from "./db/settings.js";
 import { listActiveJobs, getActiveJobForProduct } from "./db/jobs.js";
-import { JOB_TYPE_BY_RUN, isJobRun } from "./src/types.js";
+import { JOB_TYPE_BY_RUN, isJobRun, JOB_DELIVER } from "./src/types.js";
+import { deliverableImages } from "./server/jobs/delivery.js";
 import {
   configureRunner,
   initRunner,
@@ -497,6 +498,42 @@ async function startServer() {
     }
   });
 
+  // 7b. Deliver to the store. Queued through the same runner as an enrichment
+  // run, which is what stops a delivery starting while the pipeline is still
+  // changing the images it would send.
+  //
+  // The credentials and the payload are validated inside the job rather than
+  // here: a delivery that fails has to leave a record either way, and doing the
+  // checks in one place means the request and the job cannot disagree.
+  app.post("/api/products/:id/deliver", async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: "Invalid product id" });
+
+    try {
+      const product = await getProduct(id);
+      if (!product) {
+        return res.status(404).json({ success: false, error: "Product not found" });
+      }
+      // The one check that belongs here: an empty final set is a curation state
+      // the user can see and fix, not a delivery worth recording as failed.
+      if (deliverableImages(product).length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: "Star at least one image into the final set before delivering.",
+        });
+      }
+
+      const job = await enqueueJob(id, JOB_DELIVER);
+      res.json({ success: true, job, product: await getProduct(id) });
+    } catch (err: any) {
+      if (err instanceof JobConflictError) {
+        return res.status(409).json({ success: false, error: err.message });
+      }
+      console.error("Failed to enqueue delivery:", err);
+      res.status(500).json({ success: false, error: "Failed to start delivery" });
+    }
+  });
+
   app.post("/api/jobs/:jobId/stop", async (req, res) => {
     const jobId = parseId(req.params.jobId);
     if (!jobId) return res.status(400).json({ success: false, error: "Invalid job id" });
@@ -804,10 +841,6 @@ async function startServer() {
   app.post("/api/products/:id/ai-enhance-all", notImplemented("AI enhance all"));
   app.post("/api/products/:id/auto-final-set", notImplemented("Auto final set curation"));
 
-  // The consumer key/secret routes are gone with the modal that fed them:
-  // publishing authenticates as a WordPress user with an application password,
-  // which lives in the settings store like every other credential.
-  app.post("/api/woocommerce/deliver/:id", notImplemented("WooCommerce delivery"));
   // ---------------------------------------------------------------------------
 
   // Serve static assets or Vite dev middleware

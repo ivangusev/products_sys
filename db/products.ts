@@ -1,10 +1,12 @@
 import { pool } from "./pool.js";
 import { getLatestJobsByProduct, getLatestJobForProduct } from "./jobs.js";
+import { getDelivery } from "./deliveries.js";
 import {
   Job,
   Product,
   ProductSummary,
   ProductImage,
+  ProductDelivery,
   ProductResearch,
   ImageSource,
   ImageKind,
@@ -142,7 +144,11 @@ const parseResearch = (value: unknown): ProductResearch | null => {
   }
 };
 
-const mapProduct = (row: ProductRow, images: ProductImage[]): Product => ({
+const mapProduct = (
+  row: ProductRow,
+  images: ProductImage[],
+  delivery: ProductDelivery | null
+): Product => ({
   id: row.id,
   title: row.title,
   titleHe: row.title_he,
@@ -151,6 +157,7 @@ const mapProduct = (row: ProductRow, images: ProductImage[]): Product => ({
   // range, and as a number below it. Normalise so the API always sends a number.
   tokensUsed: Number(row.tokens_used) || 0,
   images,
+  delivery,
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
 });
@@ -346,7 +353,11 @@ export async function getProduct(id: number): Promise<Product | null> {
   );
 
   return {
-    ...mapProduct(productRows[0] as ProductRow, (imageRows as ImageRow[]).map(mapImage)),
+    ...mapProduct(
+      productRows[0] as ProductRow,
+      (imageRows as ImageRow[]).map(mapImage),
+      await getDelivery(id)
+    ),
     job: await getLatestJobForProduct(id),
   };
 }

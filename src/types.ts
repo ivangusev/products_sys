@@ -191,6 +191,61 @@ export interface WooSyncStatus {
   lastError?: string;
 }
 
+/**
+ * How far a delivery to the store has got.
+ *
+ * All but 'sending' are the ingest API's own words, reported back verbatim.
+ * 'sending' is ours, covering the window between starting the create call and
+ * the store having a status of its own. Only 'done' and 'failed' are terminal -
+ * a status this build has never seen is treated as still in progress rather
+ * than as an error, because the remote side owns this vocabulary.
+ */
+export type DeliveryStatus =
+  | 'sending'
+  | 'queued'
+  | 'importing_media'
+  | 'generating'
+  | 'applying'
+  | 'acf'
+  | 'done'
+  | 'failed';
+
+export const DELIVERY_STATUS_LABELS: Record<DeliveryStatus, string> = {
+  sending: 'Sending to the store',
+  queued: 'Queued at the store',
+  importing_media: 'Importing images',
+  generating: 'Generating the product',
+  applying: 'Applying product data',
+  acf: 'Writing custom fields',
+  done: 'Delivered',
+  failed: 'Failed',
+};
+
+export const isDeliveryFinished = (status: string): boolean =>
+  status === 'done' || status === 'failed';
+
+/** What this system knows about the product's counterpart in the store. */
+export interface ProductDelivery {
+  /** The idempotency key the store dedupes on: "pms-<product id>". */
+  externalId: string;
+  status: DeliveryStatus | string;
+  /** The store's ids, unrelated to anything here. Null until it accepts the post. */
+  remoteJobId: number | null;
+  remoteProductId: number | null;
+  /** Where a human goes to review and publish. The product is created as a draft
+   *  and stays one until they do. */
+  editUrl: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  mediaImported: number;
+  /** Images the store could not download. Can be non-empty on a delivery that
+   *  otherwise succeeded, so it is worth showing either way. */
+  mediaFailed: string[];
+  deliveredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 /**
@@ -234,6 +289,11 @@ export const JOB_RESEARCH = 'research_product';
 export const JOB_ENHANCE = 'enhance_images';
 export const JOB_GENERATE = 'generate_images';
 export const JOB_NAS_BANNER = 'generate_nasbanner';
+/** Publishing to the store. Not a pipeline stage - it produces no image and
+ *  spends no tokens, but it runs through the same queue so it survives a closed
+ *  tab, reports progress, and cannot overlap a run that is still changing the
+ *  product it would deliver. */
+export const JOB_DELIVER = 'deliver_product';
 
 /**
  * What a caller asks to run, and the job type it queues.
@@ -351,6 +411,8 @@ export interface Product {
   updatedAt: string;
   /** Most recent background job for this product, if any. */
   job?: Job | null;
+  /** The store counterpart, once a delivery has been attempted. Null before that. */
+  delivery: ProductDelivery | null;
 
   // DEFERRED: no column yet
   sku?: string;

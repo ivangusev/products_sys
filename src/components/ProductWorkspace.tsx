@@ -49,8 +49,17 @@ import {
   JOB_ENHANCE,
   JOB_GENERATE,
   JOB_NAS_BANNER,
+  JOB_DELIVER,
+  DeliveryStatus,
+  DELIVERY_STATUS_LABELS,
+  isDeliveryFinished,
 } from '../types';
 import { deriveFeaturedImage } from '../lib/featuredImage';
+import {
+  MAX_DELIVERED_IMAGES,
+  bannerImage as deliveryBannerImage,
+  primaryVideo as deliveryPrimaryVideo,
+} from '../lib/delivery';
 import { ImageImproveModal } from './ImageImproveModal';
 import { ImageLightbox } from './ImageLightbox';
 
@@ -97,6 +106,10 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   const [jobActionError, setJobActionError] = useState<string | null>(null);
   // True from the click until the server has accepted (or refused) a run.
   const [isStartingRun, setIsStartingRun] = useState(false);
+  const [isStartingDelivery, setIsStartingDelivery] = useState(false);
+  // Why a delivery could not be *started*. Failures of a delivery that did start
+  // live on product.delivery, which survives a reload; this does not need to.
+  const [deliveryError, setDeliveryError] = useState<string | null>(null);
 
   // Scroll-to-top button for this tab's own scroll container (the <main>
   // below, not the window) - the product page can run long once a product
@@ -131,6 +144,11 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   const activeStep: JobRun | null = (() => {
     if (!isJobRunning) return null;
     switch (job?.type) {
+      // A delivery runs through the same queue but is not a step of the
+      // pipeline. Without this it would fall to the default below and light up
+      // Research, which is not what is happening.
+      case JOB_DELIVER:
+        return null;
       case JOB_RESEARCH:
         return 'research';
       case JOB_ENHANCE:
@@ -157,7 +175,11 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     generate: 'Image generation',
     banner: 'The banner run',
   };
-  const activeLabel = activeStep ? RUN_LABELS[activeStep] : 'A run';
+  const activeLabel = activeStep
+    ? RUN_LABELS[activeStep]
+    : job?.type === JOB_DELIVER
+      ? 'The delivery'
+      : 'A run';
 
   // "Verifying 2 of 5" rather than an undifferentiated spinner - a full run takes
   // minutes, so which stage it is on is the only useful progress signal there is.
@@ -186,18 +208,44 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   // A job is under way, or about to be: nothing else may be started.
   const isRunBlocked = isJobRunning || isStartingRun;
 
+  // A delivery is a job like any other, so it blocks - and is blocked by - a
+  // pipeline run. Read off the job rather than kept in state, so it stays true
+  // across a reload and in a second tab watching the same product.
+  const isDelivering =
+    (isJobRunning && job?.type === JOB_DELIVER) || isStartingDelivery;
+
   const handleStop = async () => {
     if (!job) return;
     setJobActionError(await onStopJob(job.id));
   };
 
+  // Publishes the product and its final set to the store. The work happens in a
+  // background job; this only starts it, and progress arrives over SSE like any
+  // other job's does.
+  const handleDeliverToWoo = async () => {
+    if (isStartingDelivery || isRunBlocked) return;
+    setIsStartingDelivery(true);
+    setDeliveryError(null);
+    try {
+      const res = await fetch(`/api/products/${product.id}/deliver`, { method: 'POST' });
+      const data = await res.json();
+      if (!data.success) {
+        setDeliveryError(data.error || 'Could not start the delivery.');
+        return;
+      }
+      if (data.product) onApplyProduct(data.product);
+    } catch (e) {
+      setDeliveryError('Could not reach the server to start the delivery.');
+    } finally {
+      setIsStartingDelivery(false);
+    }
+  };
+
   // DEFERRED: the remaining pipeline routes return 501, so these never run. They
   // are kept as inert stubs so the surrounding layout still renders.
   const isAutoFinalSetRunning = false;
-  const isDelivering = false;
   const noop = () => {};
   const handleAutoFinalSet = noop;
-  const handleDeliverToWoo = noop;
   const handleAddColor = noop;
   const handleRemoveColor = (_id: string) => {};
   const handleAddSize = noop;
@@ -328,6 +376,14 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   // judged clearest. Derived on every render rather than held in state, so it
   // follows the final set as the user curates it.
   const featuredImage = deriveFeaturedImage(product, finalSetImages);
+
+  const delivery = product.delivery;
+
+  // The two assets that travel as custom fields rather than as gallery entries.
+  // Same selectors the server builds the payload from, so the preview below
+  // cannot claim something different from what actually gets sent.
+  const bannerImage = deliveryBannerImage(product);
+  const primaryVideo = deliveryPrimaryVideo(product);
 
   // What the enrichment run has to work from. A product holding nothing but
   // videos cannot be identified, enhanced or drawn from, so the Run button is
@@ -606,19 +662,17 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
               </button>
             </div>
 
-            {/* WooCommerce Delivery Action */}
+            {/* Takes the user to the delivery tab rather than delivering from
+                here. Publishing is worth seeing before it happens: the tab shows
+                which images will be sent and which one leads, and the button
+                that actually sends them sits beside that. */}
             <div className="flex items-center gap-2 flex-wrap">
               <button
-                onClick={handleDeliverToWoo}
-                disabled={isDelivering || finalSetImages.length === 0}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-md transition-colors shadow-xs disabled:opacity-50"
-                title="One-click deliver product and curated image set to WooCommerce"
+                onClick={() => setActiveTab('woocommerce')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-md transition-colors shadow-xs"
+                title="Review what will be sent, then deliver to WooCommerce"
               >
-                {isDelivering ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Send className="w-3.5 h-3.5" />
-                )}
+                <Send className="w-3.5 h-3.5" />
                 <span>🚀 Deliver to WooCommerce</span>
               </button>
             </div>
@@ -1565,41 +1619,110 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
                 <button
                   onClick={handleDeliverToWoo}
-                  disabled={isDelivering || finalSetImages.length === 0}
+                  disabled={isDelivering || isRunBlocked || finalSetImages.length === 0}
                   className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-all shadow-md shrink-0 disabled:opacity-50"
+                  title={
+                    finalSetImages.length === 0
+                      ? 'Star at least one image into the final set first'
+                      : isRunBlocked && !isDelivering
+                        ? 'Wait for the current run to finish'
+                        : 'Send this product and its final set to the store'
+                  }
                 >
                   {isDelivering ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      Delivering to WooCommerce...
+                      Delivering...
                     </>
                   ) : (
                     <>
                       <Send className="w-4 h-4" />
-                      One-Click Deliver Product
+                      {delivery?.status === 'done' ? 'Deliver Again' : 'One-Click Deliver Product'}
                     </>
                   )}
                 </button>
               </div>
 
-              {/* Sync Status Banner if Synced */}
-              {product.wooSync?.status === 'synced' && (
-                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    <span>
-                      Successfully Synced to WooCommerce! Product ID: <strong>#{product.wooSync?.wooProductId}</strong>
-                    </span>
-                  </div>
-                  {product.wooSync?.wooUrl && (
-                    <a
-                      href={product.wooSync?.wooUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-emerald-300 hover:underline flex items-center gap-1 font-medium"
-                    >
-                      View on Store <ExternalLink className="w-3 h-3" />
-                    </a>
+              {/* Why the click did not take. Distinct from a delivery that ran
+                  and failed, which is reported below with the store's own words. */}
+              {deliveryError && (
+                <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-200 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{deliveryError}</span>
+                </div>
+              )}
+
+              {delivery && (
+                <div className="space-y-2">
+                  {/* In flight - the store's own status, which moves through
+                      importing, generating and applying over a minute or two. */}
+                  {!isDeliveryFinished(delivery.status) && (
+                    <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-100 text-xs flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 text-indigo-300 animate-spin shrink-0" />
+                      <span>
+                        {DELIVERY_STATUS_LABELS[delivery.status as DeliveryStatus] ?? delivery.status}
+                        {delivery.remoteJobId != null && (
+                          <span className="text-indigo-300/70"> · store job #{delivery.remoteJobId}</span>
+                        )}
+                      </span>
+                    </div>
+                  )}
+
+                  {delivery.status === 'done' && (
+                    <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        {/* Draft, deliberately: the store creates it unpublished
+                            so a human reviews it before it goes live. Saying so
+                            here stops people hunting the shop front for it. */}
+                        <span>
+                          Delivered as a <strong>draft</strong>
+                          {delivery.remoteProductId != null && <> · product #{delivery.remoteProductId}</>}
+                          {delivery.mediaImported > 0 && <> · {delivery.mediaImported} images imported</>}
+                        </span>
+                      </div>
+                      {delivery.editUrl && (
+                        <a
+                          href={delivery.editUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-emerald-300 hover:underline flex items-center gap-1 font-medium shrink-0"
+                        >
+                          Review &amp; publish <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+
+                  {delivery.status === 'failed' && (
+                    <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-200 text-xs flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                      <span>
+                        {delivery.errorMessage || 'The delivery failed.'}
+                        {delivery.errorCode && (
+                          <span className="text-red-300/70 font-mono"> ({delivery.errorCode})</span>
+                        )}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Worth showing on a success too: the store finishes the job
+                      even when individual images could not be downloaded. */}
+                  {delivery.mediaFailed.length > 0 && (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-100 text-xs flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1 min-w-0">
+                        <span>
+                          The store could not download {delivery.mediaFailed.length} image(s).
+                          Check that its server can reach this app's address.
+                        </span>
+                        <ul className="font-mono text-[10px] text-amber-300/80 space-y-0.5 break-all">
+                          {delivery.mediaFailed.map((url) => (
+                            <li key={url}>{url}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
                   )}
                 </div>
               )}
@@ -1673,6 +1796,74 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                   );
                 })}
               </div>
+            </div>
+
+            {/* The two custom fields that ride alongside the gallery. Shown
+                because they are easy to forget: neither has to be in the final
+                set, so nothing else on this page reveals that they are going. */}
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
+              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                Also sent
+              </h4>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50">
+                  {bannerImage ? (
+                    <img
+                      src={bannerImage.thumbUrl || bannerImage.url}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-lg bg-slate-200 flex items-center justify-center shrink-0">
+                      <ImageIcon className="w-4 h-4 text-slate-400" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-800">Banner image</div>
+                    <div className="text-[11px] text-slate-500">
+                      {bannerImage
+                        ? 'The NAS banner, sent as a custom field.'
+                        : 'No NAS banner yet - the field is omitted.'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50">
+                  {primaryVideo?.posterUrl ? (
+                    <img
+                      src={primaryVideo.posterUrl}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-lg bg-slate-200 flex items-center justify-center shrink-0">
+                      <Film className="w-4 h-4 text-slate-400" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-800">Video</div>
+                    <div className="text-[11px] text-slate-500">
+                      {primaryVideo
+                        ? 'Embedded under the images. The first upload wins when there are several.'
+                        : 'No video uploaded - the field is omitted.'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {finalSetImages.length > MAX_DELIVERED_IMAGES && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    The store accepts {MAX_DELIVERED_IMAGES} images per product. The last{' '}
+                    {finalSetImages.length - MAX_DELIVERED_IMAGES} of your {finalSetImages.length}{' '}
+                    will not be sent.
+                  </span>
+                </div>
+              )}
             </div>
 
           </div>

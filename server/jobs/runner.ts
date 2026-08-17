@@ -14,16 +14,32 @@ import {
 } from "../../db/jobs.js";
 import { getProduct, getProductSummary } from "../../db/products.js";
 import {
+  beginDelivery,
+  recordDeliveryAccepted,
+  recordDeliveryProgress,
+  failDelivery,
+} from "../../db/deliveries.js";
+import {
   getOpenAiKey,
   getOpenAiModel,
   getImageModel,
   getImageDeliveryMode,
+  getWordPressAuth,
 } from "../../db/settings.js";
 import { OpenAiError } from "./openai.js";
 import { ImageError } from "./images.js";
+import {
+  DeliveryError,
+  buildPayload,
+  createRemoteProduct,
+  droppedImageCount,
+  externalIdFor,
+  pollUntilFinished,
+  usingPlaceholderMedia,
+} from "./delivery.js";
 import { runPipeline, CancelledError, PipelineContext } from "./pipeline/index.js";
 import { publishJobEvent } from "../events.js";
-import { Job, JobStage, JOB_ENRICH_PRODUCT } from "../../src/types.js";
+import { Job, JobStage, JOB_ENRICH_PRODUCT, JOB_DELIVER } from "../../src/types.js";
 
 // A run is mostly time spent awaiting OpenAI, so this bounds rate-limit pressure
 // rather than CPU. Different products run concurrently up to this cap; a single
@@ -163,6 +179,14 @@ async function execute(job: Job): Promise<void> {
     if (!product) {
       return void (await settle(job.id, "failed", { error: "Product no longer exists" }));
     }
+
+    // Delivery shares the queue, the stop button and the restart reaping, but
+    // none of the pipeline below it: it spends no tokens and needs no model, so
+    // it branches before the OpenAI key is even looked up.
+    if (job.type === JOB_DELIVER) {
+      return void (await executeDelivery(job, controller.signal));
+    }
+
     if (product.images.length === 0) {
       return void (await settle(job.id, "failed", {
         error: "This product has no images to identify",
@@ -228,11 +252,128 @@ async function execute(job: Job): Promise<void> {
       return;
     }
     const message =
-      err instanceof OpenAiError || err instanceof ImageError
+      err instanceof OpenAiError || err instanceof ImageError || err instanceof DeliveryError
         ? err.message
         : `Unexpected error: ${err?.message ?? err}`;
     await settle(job.id, "failed", { error: message });
   }
+}
+
+/**
+ * Publishes a product to the store and follows it to completion.
+ *
+ * Two halves with different failure meanings, which is why the delivery row is
+ * written separately from the job row: the job says whether this process did its
+ * work, while the row says what the store made of it. A delivery can finish
+ * 'done' with images the store could not download, and that is a success worth
+ * qualifying rather than a failure.
+ *
+ * Nothing here is destructive on the store's side - it creates the product as a
+ * draft and leaves it that way for a human to review - and re-posting the same
+ * external_id returns the original job rather than a second listing, so a retry
+ * after a timeout is safe.
+ */
+async function executeDelivery(job: Job, signal: AbortSignal): Promise<void> {
+  const productId = job.productId;
+
+  // Written before anything is attempted, so a failure in the very first step
+  // still leaves the workspace something to show.
+  await beginDelivery(productId, externalIdFor(productId));
+  await publishProduct(job);
+
+  try {
+    const auth = await getWordPressAuth();
+    if (!auth) {
+      throw new DeliveryError(
+        "The store is not configured. Add the WordPress site URL, username and " +
+          "application password in System Settings.",
+        "not_configured"
+      );
+    }
+
+    const product = await getProduct(productId);
+    if (!product) throw new DeliveryError("Product no longer exists", "no_product");
+
+    const payload = buildPayload(product);
+
+    // Loud on purpose. The delivery is real and the store will accept it, but
+    // the pictures in it are not this product's, and that must not be something
+    // anyone discovers later by looking at the listing.
+    if (usingPlaceholderMedia()) {
+      console.warn(
+        `Product ${productId}: APP_URL is not set, so placeholder media was sent ` +
+          "instead of this product's own images."
+      );
+    }
+
+    const created = await createRemoteProduct(auth, payload, signal);
+    await recordDeliveryAccepted(productId, {
+      remoteJobId: created.jobId,
+      remoteProductId: created.productId,
+      status: created.status,
+    });
+    await publishProduct(job);
+
+    const final = await pollUntilFinished(auth, created.jobId, {
+      signal,
+      checkCancelled: async () => {
+        if (await isCancelRequested(job.id)) throw new CancelledError();
+      },
+      onProgress: async (state) => {
+        await recordDeliveryProgress(productId, state);
+        await publishProduct(job);
+      },
+    });
+
+    // The last poll is recorded again: onProgress only fires on a status change,
+    // and the terminal poll carries the edit URL and media counts that the
+    // status change alone did not.
+    await recordDeliveryProgress(productId, final);
+
+    if (final.status === "failed") {
+      return void (await settle(job.id, "failed", {
+        error: final.errorMessage || `The store reported ${final.errorCode || "a failure"}`,
+      }));
+    }
+
+    const notes = [
+      usingPlaceholderMedia() &&
+        "APP_URL is not set, so placeholder test media was sent instead of this product's images",
+      created.alreadyExisted && "the store already had this product, so its original job was reused",
+      final.mediaFailed.length > 0 && `${final.mediaFailed.length} image(s) could not be downloaded`,
+      droppedImageCount(product) > 0 &&
+        `${droppedImageCount(product)} image(s) beyond the store's limit of 20 were not sent`,
+    ].filter(Boolean) as string[];
+
+    await settle(job.id, "succeeded", {
+      result: `Delivered as draft${final.productId ? ` #${final.productId}` : ""}`,
+      error: notes.length > 0 ? notes.join(" · ") : null,
+    });
+  } catch (err: any) {
+    const stopped = err?.name === "AbortError" || err instanceof CancelledError;
+    const message = stopped
+      ? "Stopped. The store may still finish a delivery it already accepted."
+      : err instanceof DeliveryError
+        ? err.message
+        : `Unexpected error: ${err?.message ?? err}`;
+
+    await failDelivery(productId, message, stopped ? "stopped" : err?.code ?? "local_error");
+    await settle(job.id, stopped ? "cancelled" : "failed", { error: message });
+  } finally {
+    await publishProduct(job);
+  }
+}
+
+/**
+ * Broadcasts that the product changed while the job itself did not.
+ *
+ * Delivery progress lives on the product, not on the job row, so the ordinary
+ * stage-change publish has nothing to report - but the workspace still needs to
+ * see the store's status move.
+ */
+async function publishProduct(job: Job): Promise<void> {
+  const fresh = await getJob(job.id);
+  if (fresh) await publish(fresh);
 }
 
 async function settle(
