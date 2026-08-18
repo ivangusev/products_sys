@@ -284,12 +284,18 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
       }
       onApplyProduct(data.product);
 
-      // The edit can move the image out of the tab it was improved from: an
-      // untouched supplier photo becomes an AI-edited one, and the Raw tab is
-      // defined by that very distinction. Follow it, rather than letting the card
-      // the user just acted on disappear from in front of them.
-      const updated = (data.product.images as ProductImage[]).find((i) => i.id === imageId);
-      if (updated && !(FILTERS[imageFilter] ?? FILTERS.all)(updated)) {
+      // The result is a NEW image and the original stays put, so the card the
+      // user acted on does not move - but the new one can land in a tab they are
+      // not looking at. An improved supplier photo is AI-edited, and the Raw tab
+      // is defined by that very distinction, so the edit would appear to have
+      // done nothing. Follow it instead.
+      //
+      // The id comes from the response: it is the improved image, not the one the
+      // request named, and nothing in the product itself identifies it.
+      const improved = (data.product.images as ProductImage[]).find(
+        (i) => i.id === data.imageId
+      );
+      if (improved && !(FILTERS[imageFilter] ?? FILTERS.all)(improved)) {
         setImageFilter('all');
       }
     } catch (err: any) {

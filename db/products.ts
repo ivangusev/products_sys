@@ -556,56 +556,104 @@ export async function deleteImage(productId: number, imageId: number): Promise<b
   return result.affectedRows > 0;
 }
 
-/** What a manual "Improve Image" edit changes on the image row. */
-export interface ImageImprovementUpdate {
+/** What a manual "Improve Image" edit records on the row it creates. */
+export interface ImageImprovement {
   filename: string;
   width: number;
   height: number;
-  /** Always overwrites - re-improving an image replaces the previous
-   *  instruction, it never accumulates a history of prompts. */
+  /** Exactly what the user typed, so the card can show their instruction back. */
   userPrompt: string;
-  /** Set only when the previous source no longer describes the image (e.g. an
-   *  untouched raw upload has now been AI-edited). Undefined/null leaves the
-   *  existing source alone. */
-  source?: ImageSource | null;
-  /** Cost of the improve call. Replaces the previous values, matching
-   *  userPrompt: the row now describes the edit that produced what is on disk,
-   *  not the one before it. */
+  /** The full text sent to the model, house rules included. */
+  promptUsed?: string | null;
+  /** What the improved image is: 'gpt_enhanced' for an edited upload, or the
+   *  original's own source when it was already AI-derived. */
+  source: ImageSource;
   durationMs?: number | null;
   tokensUsed?: number | null;
 }
 
 /**
- * Overwrites an existing image row after a manual "Improve Image" edit: new
- * file, new dimensions, and the prompt that produced them replace whatever
- * was there before - the row keeps its id, so it stays in place in the grid
- * and in the final set rather than appearing as a new duplicate.
+ * Records a manual "Improve Image" edit as a NEW image derived from the original,
+ * leaving that original untouched. Returns the new image's id, or null if the
+ * source image was not found under this product.
+ *
+ * This used to overwrite the original row and its caller deleted the original
+ * file, so the only copy of a photo was whatever the last edit produced: a result
+ * the user disliked replaced a picture they could not get back. Keeping it costs
+ * one row and one file, and it matches what the enhance stage already does with
+ * supplier photos - the input stays, and the derived version is a separate image
+ * pointing back at it.
+ *
+ * The star and the featured flag move to the new row in the same transaction, so
+ * a read can never land between the two statements. Those flags decide which file
+ * the store receives: left on the original they would quietly deliver the
+ * un-improved picture, and set on both they would deliver two copies of it.
+ *
+ * kind, tags and alt text are copied rather than dropped, because they describe
+ * the subject and an edit does not change it - an improved NAS banner is still
+ * the NAS banner, which is how the delivery payload finds it.
  */
-export async function applyImageImprovement(
+export async function addImprovedImage(
   productId: number,
-  imageId: number,
-  update: ImageImprovementUpdate
-): Promise<boolean> {
-  const [result] = await pool.query<any>(
-    `UPDATE product_images
-        SET filename = ?, width = ?, height = ?, user_prompt = ?,
-            duration_ms = ?, tokens_used = ?,
-            source = COALESCE(?, source), updated_at = CURRENT_TIMESTAMP(3)
-      WHERE id = ? AND product_id = ?`,
-    [
-      update.filename,
-      update.width,
-      update.height,
-      update.userPrompt,
-      update.durationMs ?? null,
-      update.tokensUsed ?? null,
-      update.source ?? null,
-      imageId,
-      productId,
-    ]
-  );
-  if (result.affectedRows > 0) await touchProduct(productId);
-  return result.affectedRows > 0;
+  sourceImageId: number,
+  update: ImageImprovement
+): Promise<number | null> {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    // INSERT ... SELECT so the columns carried over from the original are read
+    // and written inside the transaction, rather than round-tripping through the
+    // caller and being written back from a stale read.
+    const [inserted] = await conn.query<any>(
+      `INSERT INTO product_images
+         (product_id, filename, source, kind, tags, derived_from_id, alt_he,
+          width, height, prompt_used, user_prompt, duration_ms, tokens_used,
+          in_final_set, is_featured)
+       SELECT product_id, ?, ?, kind, tags, id, alt_he,
+              ?, ?, ?, ?, ?, ?,
+              in_final_set, is_featured
+         FROM product_images
+        WHERE id = ? AND product_id = ?`,
+      [
+        update.filename,
+        update.source,
+        update.width,
+        update.height,
+        update.promptUsed ?? null,
+        update.userPrompt,
+        update.durationMs ?? null,
+        update.tokensUsed ?? null,
+        sourceImageId,
+        productId,
+      ]
+    );
+
+    // No such image under this product, so the SELECT matched nothing and there
+    // is no row to hand the curation over from.
+    if (inserted.affectedRows === 0) {
+      await conn.rollback();
+      return null;
+    }
+
+    // The original is kept, but it is no longer the version being sold: it stays
+    // in the gallery as the picture the edit started from.
+    await conn.query(
+      `UPDATE product_images
+          SET in_final_set = 0, is_featured = 0, updated_at = CURRENT_TIMESTAMP(3)
+        WHERE id = ? AND product_id = ?`,
+      [sourceImageId, productId]
+    );
+
+    await conn.commit();
+    await touchProduct(productId);
+    return inserted.insertId as number;
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
 }
 
 /**

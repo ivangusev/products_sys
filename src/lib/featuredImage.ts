@@ -11,9 +11,9 @@ import { Product, ProductImage } from '../types';
  * product meant examining every supplier photo, and it named the one that shows
  * the item most clearly. An untouched upload is a pipeline input rather than a
  * deliverable, so the default is normally that photo's enhanced redraw - unless
- * the photo was improved in place, in which case it is deliverable itself. When
- * neither is in the final set, or research never ran, the first final-set image
- * stands in.
+ * the photo itself is in the final set, which older data can have. When neither
+ * is in the final set, or research never ran, the first final-set image stands
+ * in.
  *
  * Returns null only for an empty final set, which is also when delivery is
  * disabled.
@@ -30,9 +30,10 @@ export const deriveFeaturedImage = (
   const best = originalUploads(product)[product.research?.bestImageIndex ?? -1];
 
   if (best) {
-    // "Improve Image" rewrites the upload in place, so the chosen photo can be
-    // the deliverable itself rather than something a later stage derived from
-    // it. When it is, it needs no redraw to stand in for it.
+    // The chosen photo can be a deliverable itself rather than something a later
+    // stage derived from it - "Improve Image" used to rewrite an upload in place,
+    // and products edited before that changed still carry such rows. When it is
+    // in the final set, it needs no redraw to stand in for it.
     if (finalSet.some((img) => img.id === best.id)) return best;
 
     const enhanced = finalSet.find(
@@ -48,15 +49,17 @@ export const deriveFeaturedImage = (
  * The supplier photos in the order research saw them, which is what its stored
  * bestImageIndex counts.
  *
- * Not simply the raw_supplier rows. "Improve Image" edits an upload in place -
- * same row, same position - but relabels it as AI-edited, because it is no
- * longer the untouched original. Filtering on the label alone would drop it from
- * this list and shift every photo after it up one, quietly repointing the index
- * at a different photograph than the one research picked.
+ * Not simply the raw_supplier rows. "Improve Image" used to edit an upload in
+ * place - same row, same position - relabelling it AI-edited because it was no
+ * longer the untouched original. It now adds a separate image instead and leaves
+ * the upload alone, but products improved before that still hold those rows, and
+ * filtering on the label alone would drop them from this list and shift every
+ * photo after them up one, quietly repointing the index at a different
+ * photograph than the one research picked.
  *
- * The parent link is what separates the two cases: every image the enhance stage
- * produces is a NEW row carrying the id of the upload it came from, so an
- * AI-edited row with no parent can only be an upload that was improved in place.
+ * The parent link is what separates the two cases: every image derived from an
+ * upload is a NEW row carrying that upload's id, so an AI-edited row with no
+ * parent can only be an upload that was improved in place under the old rule.
  */
 const originalUploads = (product: Product): ProductImage[] =>
   product.images.filter(

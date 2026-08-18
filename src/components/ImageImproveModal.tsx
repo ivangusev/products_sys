@@ -62,7 +62,7 @@ export const ImageImproveModal: React.FC<ImageImproveModalProps> = ({
                 Improve Image
               </h3>
               <p className="text-xs text-slate-300">
-                Edit this image with your own AI instruction
+                Edit this image with your own AI instruction - the original is kept
               </p>
             </div>
           </div>
@@ -107,8 +107,8 @@ export const ImageImproveModal: React.FC<ImageImproveModalProps> = ({
             />
             <p className="mt-1 text-[11px] text-slate-400">
               {isSubmitting
-                ? "This carries on if you close the window - the image updates by itself when it's done. It usually takes under a minute."
-                : "This replaces the current image with the AI's edited version and saves your instruction alongside it."}
+                ? "This carries on if you close the window - the new image appears by itself when it's done. It usually takes under a minute."
+                : "This adds the AI's edited version as a new image and stars it for delivery. The original is kept, unstarred, so you can go back to it."}
             </p>
           </div>
 

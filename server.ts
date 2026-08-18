@@ -17,7 +17,7 @@ import {
   setFeaturedImage,
   deleteImage,
   deleteProduct,
-  applyImageImprovement,
+  addImprovedImage,
   addProductTokens,
 } from "./db/products.js";
 import {
@@ -738,9 +738,14 @@ async function startServer() {
   });
 
   // 10. Improve image - a manual, per-image edit driven by a user-typed prompt.
-  // Unrelated to the automatic enrichment pipeline: no house prompt, no other
-  // stage runs, and the result always overwrites the same image row rather than
-  // adding a new one.
+  // Unrelated to the automatic enrichment pipeline: the typed instruction is the
+  // brief and no other stage runs.
+  //
+  // The result is added as a new image derived from the one being improved, which
+  // is left exactly where it was. Only the final-set star travels to the new
+  // version, so the store gets the improved picture while the original stays
+  // recoverable - an edit that came back worse is undone by starring the original
+  // again and deleting the new one.
   app.post("/api/products/:id/images/:imageId/improve", async (req, res) => {
     const id = parseId(req.params.id);
     const imageId = parseId(req.params.imageId);
@@ -780,6 +785,8 @@ async function startServer() {
 
       let bytes: Buffer;
       let usage: CallUsage;
+      /** The instruction as sent, which is the typed one plus the house casting rule. */
+      let sentPrompt: string;
       try {
         // Bytes off disk, not a URL: /v1/images/edits takes multipart file parts
         // and has no URL form, so the Image delivery mode setting does not apply
@@ -793,6 +800,7 @@ async function startServer() {
         });
         bytes = result.bytes;
         usage = result.usage;
+        sentPrompt = result.prompt;
       } finally {
         clearTimeout(timeout);
       }
@@ -816,21 +824,24 @@ async function startServer() {
 
       const normalized = await normalizeToSquare(bytes, id, baseName);
 
-      // Once a "Supplier Raw" / "Google Images" photo has been AI-edited it is no
-      // longer the untouched original those badges promise, so reclassify it.
-      // Images already flagged as AI-derived keep whatever source they had.
-      const nextSource: "gpt_enhanced" | null =
+      // What the improved picture is. An edit of a "Supplier Raw" / "Google
+      // Images" photo is no longer the untouched original those badges promise,
+      // so it is recorded as AI-enhanced; an edit of something already AI-derived
+      // keeps that source, which is how an improved banner stays a banner.
+      const improvedSource =
         image.source === "raw_supplier" || image.source === "web_sourced"
           ? "gpt_enhanced"
-          : null;
+          : image.source;
 
+      let improvedId: number | null;
       try {
-        await applyImageImprovement(id, imageId, {
+        improvedId = await addImprovedImage(id, imageId, {
           filename: normalized.filename,
           width: normalized.width,
           height: normalized.height,
           userPrompt: prompt,
-          source: nextSource,
+          promptUsed: sentPrompt,
+          source: improvedSource,
           durationMs: usage.durationMs,
           tokensUsed: usage.tokens,
         });
@@ -841,9 +852,24 @@ async function startServer() {
         throw dbErr;
       }
 
-      await removeImageFile(id, image.filename);
+      // The image was deleted while the model was working on it - a two-minute
+      // window. There is nothing left to derive from, so the render is discarded
+      // rather than left as a file no row points at.
+      if (improvedId === null) {
+        await removeImageFile(id, normalized.filename);
+        return res
+          .status(404)
+          .json({ success: false, error: "That image was removed while it was being improved." });
+      }
 
-      res.json({ success: true, product: await getProduct(id) });
+      // The original is deliberately NOT deleted. It keeps its row and its file
+      // and stays in the gallery; only its star moved to the improved version.
+      //
+      // imageId is the NEW image, not the one the request named. The browser
+      // cannot work that out from the product alone - it would have to guess at
+      // the newest row pointing back at the original - and it needs it to follow
+      // the result into whichever tab now holds it.
+      res.json({ success: true, imageId: improvedId, product: await getProduct(id) });
     } catch (err: any) {
       console.error("Failed to improve image:", err);
       const message = err instanceof OpenAiError ? err.message : "Failed to improve image";
