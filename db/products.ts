@@ -8,6 +8,9 @@ import {
   ProductImage,
   ProductDelivery,
   ProductResearch,
+  PipelineWarnings,
+  WARNABLE_STEPS,
+  WarnableStep,
   ImageSource,
   ImageKind,
   ImageTag,
@@ -28,6 +31,7 @@ interface ProductRow {
   title: string;
   title_he: string;
   research_json: unknown;
+  pipeline_warnings: unknown;
   tokens_used: number | string;
   created_at: string;
   updated_at: string;
@@ -144,6 +148,34 @@ const parseResearch = (value: unknown): ProductResearch | null => {
   }
 };
 
+/**
+ * Same string-or-object dance as parseResearch, but the empty object is the
+ * answer for anything unreadable: a product with no warnings and a product whose
+ * warnings column is malformed both mean "nothing known to have failed", and the
+ * tracker would rather show a step plainly than show a warning it cannot count.
+ */
+const parseWarnings = (value: unknown): PipelineWarnings => {
+  const parsed = (() => {
+    if (value == null) return null;
+    if (typeof value === "object") return value;
+    if (typeof value !== "string") return null;
+    try {
+      return JSON.parse(value);
+    } catch {
+      return null;
+    }
+  })();
+
+  if (!parsed || typeof parsed !== "object") return {};
+
+  const warnings: PipelineWarnings = {};
+  for (const step of WARNABLE_STEPS) {
+    const count = Number((parsed as Record<string, unknown>)[step]);
+    if (Number.isFinite(count) && count > 0) warnings[step] = count;
+  }
+  return warnings;
+};
+
 const mapProduct = (
   row: ProductRow,
   images: ProductImage[],
@@ -153,6 +185,7 @@ const mapProduct = (
   title: row.title,
   titleHe: row.title_he,
   research: parseResearch(row.research_json),
+  pipelineWarnings: parseWarnings(row.pipeline_warnings),
   // BIGINT comes back as a string from mysql2 once it exceeds the safe integer
   // range, and as a number below it. Normalise so the API always sends a number.
   tokensUsed: Number(row.tokens_used) || 0,
@@ -339,7 +372,8 @@ export async function getProductSummary(id: number): Promise<ProductSummary | nu
 
 export async function getProduct(id: number): Promise<Product | null> {
   const [productRows] = await pool.query<any[]>(
-    `SELECT id, title, title_he, research_json, tokens_used, created_at, updated_at
+    `SELECT id, title, title_he, research_json, pipeline_warnings, tokens_used,
+            created_at, updated_at
        FROM products WHERE id = ?`,
     [id]
   );
@@ -390,6 +424,39 @@ export async function setProductNames(
   );
 }
 
+
+/**
+ * Written at the end of a step that draws images, with the number of images it
+ * set out to make and did not get.
+ *
+ * Zero removes the key rather than storing it, so "no warning" is one state and
+ * not two. Only the step that just ran is touched: what the other steps lost the
+ * last time they ran is still true, and re-running one of them says nothing
+ * about the others.
+ *
+ * A step that had nothing to do must not call this at all - it attempted no
+ * image, so it neither earned a warning nor cleared the one already there.
+ */
+export async function setStepWarning(
+  id: number,
+  step: WarnableStep,
+  failed: number
+): Promise<void> {
+  const path = `$.${step}`;
+  await pool.query(
+    failed > 0
+      ? `UPDATE products
+            SET pipeline_warnings =
+                  JSON_SET(COALESCE(pipeline_warnings, JSON_OBJECT()), ?, ?),
+                updated_at = CURRENT_TIMESTAMP(3)
+          WHERE id = ?`
+      : `UPDATE products
+            SET pipeline_warnings = JSON_REMOVE(COALESCE(pipeline_warnings, JSON_OBJECT()), ?),
+                updated_at = CURRENT_TIMESTAMP(3)
+          WHERE id = ?`,
+    failed > 0 ? [path, failed, id] : [path, id]
+  );
+}
 
 export async function productExists(id: number): Promise<boolean> {
   const [rows] = await pool.query<any[]>("SELECT 1 FROM products WHERE id = ?", [id]);

@@ -7,7 +7,7 @@ import {
   ResearchResult,
 } from "../openai.js";
 import { normalizeToSquare, removeImageFile } from "../images.js";
-import { addImage, addProductTokens } from "../../../db/products.js";
+import { addImage, addProductTokens, setStepWarning } from "../../../db/products.js";
 import {
   ColorVariant,
   ImageKind,
@@ -371,5 +371,24 @@ async function produceImages(
         `Could not generate the ${wanted[index].kind} image: ${result.error.message}`
       );
     }
+  }
+
+  // The tracker has a node for the banner and a node for the rest of the mix, so
+  // a loss is recorded against whichever of the two it belongs to - the banner
+  // failing must not put a warning on a set of marketing images that all came
+  // out. Only the steps this run actually attempted are written: a banner-only
+  // run has nothing to say about the mix, clean or otherwise.
+  for (const step of ["banner", "generate"] as const) {
+    const isThisStep = ({ kind }: PlannedImage) =>
+      step === "banner" ? kind === "nasbanner" : kind !== "nasbanner";
+
+    const attempted = results.filter((_, index) => isThisStep(wanted[index]));
+    if (attempted.length === 0) continue;
+
+    await setStepWarning(
+      ctx.productId,
+      step,
+      attempted.filter((result) => result.error).length
+    );
   }
 }

@@ -171,10 +171,7 @@ export function productBaseName(product: Product): string {
  * Enhanced photos are versions of an upload and take the product name plainly, but
  * a generated image is its own picture with its own subject - the product in a
  * kitchen, the range of colours it comes in - and its filename says which, in
- * Hebrew: `שואב-חלונות-במטבח.jpg`.
- *
- * Hyphenated rather than spaced, because a space becomes %20 in the URL
- * WooCommerce serves and hyphens are what search engines read as word breaks.
+ * Hebrew: `שואב חלונות במטבח.jpg`.
  */
 export function generatedBaseName(
   kind: ImageKind,
@@ -182,27 +179,26 @@ export function generatedBaseName(
   variant: number,
   product: Product
 ): string {
-  return `${seoSlug(productBaseName(product))}-${seoSuffixForKind(kind, variant)}`;
+  return safeFileStem(`${productBaseName(product)} ${seoSuffixForKind(kind, variant)}`);
 }
 
 /**
- * Turns a product name into a filename stem: whitespace to hyphens, and out go the
- * characters that have to be percent-encoded in a URL or are simply illegal in a
- * filename.
+ * Turns a product name into a filename stem: out go the characters that are illegal
+ * in a filename or have to be percent-encoded in a URL, and runs of whitespace
+ * collapse to a single space.
  *
- * Hebrew letters, Latin letters and digits all pass through untouched - brand names
- * and model codes are part of what makes the name findable, so `שואב חלונות Bosch
- * GlassVAC` becomes `שואב-חלונות-Bosch-GlassVAC`.
+ * Words stay separated by spaces rather than hyphens: the name is meant to read as
+ * the Hebrew it is. Hebrew letters, Latin letters and digits all pass through
+ * untouched - brand names and model codes are part of what makes the name findable,
+ * so a name carrying a brand and a model code keeps every word of itself.
  */
-export function seoSlug(name: string): string {
+export function safeFileStem(name: string): string {
   return (
     name
-      .trim()
-      .replace(/[\\/:*?"<>|#%&{}$!'@+`=]/g, "")
-      .replace(/[\s_]+/g, "-")
-      // Collapse the runs of hyphens that stripping punctuation can leave behind,
-      // then drop any left stranded at either end.
-      .replace(/-{2,}/g, "-")
-      .replace(/^-+|-+$/g, "") || "product"
+      .replace(/[\/:*?"<>|#%&{}$!'@+`=]/g, "")
+      // Underscores are a filename artefact rather than part of a name, and the
+      // gaps left behind by stripping punctuation collapse with them.
+      .replace(/[\s_]+/g, " ")
+      .trim() || "product"
   );
 }

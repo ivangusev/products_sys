@@ -45,8 +45,8 @@ const stripControlChars = (value: string): string =>
  * Deliberately a blocklist, not an allowlist: pipeline files are named after the
  * Hebrew product name, and the obvious `[^a-zA-Z0-9_-]` allowlist erases every
  * Hebrew character, leaving a string of underscores. So strip only what is
- * genuinely illegal and let any letter through. Spaces and hyphens are kept -
- * product names contain spaces, and SEO names are hyphen-separated.
+ * genuinely illegal and let any letter through. Spaces are kept: product names
+ * contain them, and the files are named after the product as it reads.
  */
 export const sanitizeBaseName = (name: string): string => {
   const cleaned = stripControlChars(name)

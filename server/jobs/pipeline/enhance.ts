@@ -1,6 +1,6 @@
 import { enhanceImage } from "../openai.js";
 import { normalizeToSquare, removeImageFile } from "../images.js";
-import { addImage, addProductTokens } from "../../../db/products.js";
+import { addImage, addProductTokens, setStepWarning } from "../../../db/products.js";
 import {
   IMAGE_CONCURRENCY,
   PipelineContext,
@@ -98,4 +98,14 @@ export async function runEnhance(
       ctx.note(`Could not enhance ${pending[index].filename}: ${result.error.message}`);
     }
   }
+
+  // The note explains the loss to whoever is reading the run; this is what the
+  // tracker reads, so a step that lost photos does not draw itself as done.
+  // Written whatever the count, including zero: this run is the current word on
+  // the step, and a clean one clears what an earlier one left behind.
+  await setStepWarning(
+    ctx.productId,
+    "enhance",
+    results.filter((result) => result.error).length
+  );
 }

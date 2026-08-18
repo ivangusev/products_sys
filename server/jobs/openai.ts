@@ -1284,17 +1284,17 @@ const KIND_VARIATIONS: Record<ImageKind, string[]> = {
  *
  * Hebrew rather than the internal English label, because these filenames are what
  * WooCommerce serves to shoppers and to search engines, on a store whose customers
- * read Hebrew - `שואב-חלונות-במטבח.jpg` says something to them and to Google that
+ * read Hebrew - `שואב חלונות במטבח.jpg` says something to them and to Google that
  * `...-product_use.jpg` does not.
  */
-const KIND_VARIATION_SLUGS: Record<ImageKind, string[]> = {
+const KIND_VARIATION_WORDS: Record<ImageKind, string[]> = {
   main: ["ראשי"],
   lifestyle: ["בסלון", "במטבח", "בחדר", "בחוץ"],
-  product_use: ["בשימוש", "בפעולה", "מבט-קרוב"],
+  product_use: ["בשימוש", "בפעולה", "מבט קרוב"],
   feature: ["יתרונות", "תכונות", "מפרט"],
   nasbanner: ["הפתרון"],
   size: ["מידות"],
-  color: ["מגוון-צבעים"],
+  color: ["מגוון צבעים"],
   installation: ["התקנה"],
 };
 
@@ -1303,8 +1303,8 @@ const KIND_VARIATION_SLUGS: Record<ImageKind, string[]> = {
  * exactly as the variation it names does.
  */
 export function seoSuffixForKind(kind: ImageKind, variant = 0): string {
-  const slugs = KIND_VARIATION_SLUGS[kind];
-  return slugs[variant % slugs.length];
+  const words = KIND_VARIATION_WORDS[kind];
+  return words[variant % words.length];
 }
 
 /** Everything research learned that helps the image model draw the right object. */

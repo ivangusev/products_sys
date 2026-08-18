@@ -814,7 +814,7 @@ async function startServer() {
       //
       // A generated image keeps the stem it has: that is already the pipeline's
       // SEO name, and it carries a word for what the picture shows
-      // (`...-במטבח`, `...-הפתרון`) that re-deriving from the product would throw
+      // (`... במטבח`, `... הפתרון`) that re-deriving from the product would throw
       // away.
       const product = await getProduct(id);
       const baseName =

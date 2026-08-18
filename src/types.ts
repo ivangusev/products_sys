@@ -304,6 +304,18 @@ export const JOB_DELIVER = 'deliver_product';
  */
 export type JobRun = 'all' | 'research' | 'enhance' | 'generate' | 'banner';
 
+/**
+ * The steps that can lose an image without failing: they draw pictures one at a
+ * time, and a refusal or a timeout on one of them costs that picture alone.
+ * Research produces text, so it has nothing per-image to lose.
+ */
+export const WARNABLE_STEPS = ['enhance', 'generate', 'banner'] as const;
+
+export type WarnableStep = (typeof WARNABLE_STEPS)[number];
+
+/** How many images each step lost the last time it ran. Absent key = none. */
+export type PipelineWarnings = Partial<Record<WarnableStep, number>>;
+
 export const JOB_TYPE_BY_RUN: Record<JobRun, string> = {
   all: JOB_ENRICH_PRODUCT,
   research: JOB_RESEARCH,
@@ -404,6 +416,9 @@ export interface Product {
   titleHe: string;
   /** Null until the research stage runs. */
   research: ProductResearch | null;
+  /** How many images each pipeline step lost the last time it ran. Empty when
+   *  every step produced everything it set out to. */
+  pipelineWarnings: PipelineWarnings;
   /** Every token spent on this product across all runs, research included. */
   tokensUsed: number;
   images: ProductImage[];

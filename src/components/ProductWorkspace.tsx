@@ -45,6 +45,7 @@ import {
   KIND_LABELS,
   STAGE_LABELS,
   JobRun,
+  WARNABLE_STEPS,
   JOB_RESEARCH,
   JOB_ENHANCE,
   JOB_GENERATE,
@@ -249,9 +250,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
   // DEFERRED: the remaining pipeline routes return 501, so these never run. They
   // are kept as inert stubs so the surrounding layout still renders.
-  const isAutoFinalSetRunning = false;
   const noop = () => {};
-  const handleAutoFinalSet = noop;
   const handleAddColor = noop;
   const handleRemoveColor = (_id: string) => {};
   const handleAddSize = noop;
@@ -759,10 +758,37 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             const hasNasBanner = product.images.some(img => img.kind === 'nasbanner');
             // Deliberately NOT keyed off finalSetImages.length: starring an image
             // into the final set is a manual curation action, unrelated to whether
-            // the pipeline steps / the (still-deferred) auto-final-set have run.
-            const isReady = product.status === 'final_set_ready' || product.status === 'delivered';
+            // the pipeline steps have run or the product has been delivered.
+            // 'done' is the store's own last word on a delivery, so it - not the
+            // product row, which no step writes - is what says the product is out.
+            const isReady =
+              delivery?.status === 'done' ||
+              product.status === 'final_set_ready' ||
+              product.status === 'delivered';
 
-            type StepState = 'finished' | 'active' | 'pending';
+            type StepState = 'finished' | 'warning' | 'active' | 'pending';
+
+            /**
+             * Images each step lost the last time it ran, recorded by the step
+             * itself. A step that produced something but not everything it set
+             * out to is neither done nor untouched, and drawing it as done was
+             * the one reading that hid a failure.
+             */
+            const warnings = product.pipelineWarnings ?? {};
+            const warningCount = (step: JobRun): number =>
+              step === 'enhance' || step === 'generate' || step === 'banner'
+                ? warnings[step] ?? 0
+                : 0;
+
+            const warningLabel = (step: JobRun): string => {
+              const count = warningCount(step);
+              return `${count} image${count === 1 ? '' : 's'} failed in the last run`;
+            };
+
+            const totalFailed = WARNABLE_STEPS.reduce(
+              (sum, step) => sum + warningCount(step),
+              0
+            );
 
             /**
              * What each step has to show for itself.
@@ -787,8 +813,18 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
               banner: hasNasBanner,
             };
 
+            // A live run outranks everything - what the step lost last time is
+            // being decided again right now. A warning outranks 'finished', and
+            // outranks the delivery too: shipping the product does not turn the
+            // images that never got made into images that did.
             const stepState = (step: JobRun): StepState =>
-              activeStep === step ? 'active' : done[step] || isReady ? 'finished' : 'pending';
+              activeStep === step
+                ? 'active'
+                : warningCount(step) > 0
+                ? 'warning'
+                : done[step] || isReady
+                ? 'finished'
+                : 'pending';
 
             const step1State: StepState = 'finished'; // Draft: the product exists
             const researchState = stepState('research');
@@ -796,9 +832,9 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             const generateState = stepState('generate');
             const bannerState = stepState('banner');
 
-            // The last step is WooCommerce delivery, which is not built yet - its
-            // route still returns 501. So it is pending until the product is
-            // actually marked delivered, and never 'active': having finished the
+            // The last step is WooCommerce delivery, which is driven from the
+            // delivery tab rather than from here. It stays pending until the store
+            // reports the delivery done, and is never 'active': having finished the
             // step before it is not progress on this one.
             const step4State: StepState = isReady ? 'finished' : 'pending';
 
@@ -862,6 +898,12 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
               // fact that something is happening.
               overallStatusText = stageLabel || 'Process Active';
               overallStatusColor = 'bg-indigo-50 text-indigo-700 border-indigo-200';
+            } else if (totalFailed > 0) {
+              // Ahead of 'Process Finished': a product can be delivered with
+              // images missing from it, and that is worth saying out loud rather
+              // than summarising as done.
+              overallStatusText = `${totalFailed} Image${totalFailed === 1 ? '' : 's'} Failed`;
+              overallStatusColor = 'bg-amber-50 text-amber-700 border-amber-200';
             } else if (step4State === 'finished') {
               overallStatusText = 'Process Finished';
               overallStatusColor = 'bg-emerald-50 text-emerald-700 border-emerald-200';
@@ -888,7 +930,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75"></span>
                           <span className="relative inline-flex rounded-full h-2 w-2 bg-indigo-600"></span>
                         </span>
-                      ) : step4State === 'finished' ? (
+                      ) : step4State === 'finished' && totalFailed === 0 ? (
                         <Check className="w-3 h-3 text-emerald-600" />
                       ) : (
                         <span className="w-2 h-2 rounded-full bg-amber-500"></span>
@@ -943,7 +985,11 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                     <React.Fragment key={step.run}>
                       <div className="flex-1 h-1 mx-1 -mt-3.5 relative">
                         <div className={`h-full rounded-full transition-all ${
-                          step.state !== 'pending' ? 'bg-indigo-600' : 'border-t-2 border-dashed border-slate-300 bg-transparent'
+                          step.state === 'warning'
+                            ? 'bg-amber-500'
+                            : step.state !== 'pending'
+                            ? 'bg-indigo-600'
+                            : 'border-t-2 border-dashed border-slate-300 bg-transparent'
                         }`} />
                       </div>
 
@@ -958,6 +1004,8 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                             className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
                               step.state === 'active'
                                 ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-500 ring-offset-1 animate-pulse'
+                                : step.state === 'warning'
+                                ? 'bg-amber-500 text-white shadow-xs ring-1 ring-amber-200 hover:bg-amber-600'
                                 : step.state === 'finished'
                                 ? 'bg-indigo-600 text-white shadow-xs ring-1 ring-indigo-200'
                                 : 'bg-white text-slate-400 border border-slate-300 hover:border-indigo-400 hover:text-indigo-600'
@@ -967,6 +1015,8 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                                 ? 'Upload a supplier photo first - videos are not processed by the pipeline'
                                 : isRunBlocked
                                 ? `${activeLabel} is running - stop it before starting another step`
+                                : step.state === 'warning'
+                                ? `${warningLabel(step.run)} - run this step again to retry`
                                 : step.title
                             }
                           >
@@ -987,19 +1037,24 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                     }`} />
                   </div>
 
-                  {/* Last step: WooCommerce delivery. DEFERRED - the route
-                      returns 501, so the node is disabled rather than clickable. */}
+                  {/* Last step: WooCommerce delivery. Nothing to run from here -
+                      once the store reports the delivery done, the node becomes a
+                      way back to the tab that shows what was sent. */}
                   <div className="flex flex-col items-center relative z-10 text-center w-20 group">
                     <div className="relative">
                       <button
-                        onClick={handleAutoFinalSet}
-                        disabled
-                        className={`w-8 h-8 rounded-full flex items-center justify-center transition-all cursor-not-allowed ${
+                        onClick={() => setActiveTab('woocommerce')}
+                        disabled={step4State !== 'finished'}
+                        className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
                           step4State === 'finished'
-                            ? 'bg-emerald-600 text-white shadow-xs ring-1 ring-emerald-200'
-                            : 'bg-white text-slate-300 border border-slate-300'
+                            ? 'bg-emerald-600 text-white shadow-xs ring-1 ring-emerald-200 cursor-pointer hover:bg-emerald-700'
+                            : 'bg-white text-slate-300 border border-slate-300 cursor-not-allowed'
                         }`}
-                        title={DEFERRED_TITLE}
+                        title={
+                          step4State === 'finished'
+                            ? 'Delivered - open the WooCommerce delivery tab'
+                            : 'Not delivered to WooCommerce yet'
+                        }
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                       </button>
