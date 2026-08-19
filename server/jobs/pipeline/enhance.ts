@@ -1,6 +1,7 @@
 import { enhanceImage } from "../openai.js";
 import { normalizeToSquare, removeImageFile } from "../images.js";
 import { addImage, addProductTokens, setStepWarning } from "../../../db/products.js";
+import { Product } from "../../../src/types.js";
 import {
   IMAGE_CONCURRENCY,
   PipelineContext,
@@ -45,7 +46,22 @@ export async function runEnhance(
   await ctx.checkCancelled();
   await ctx.setStage("enhance", 0, pending.length);
 
-  const baseName = productBaseName(product);
+  /**
+   * The product as it is once research has named it, read once and shared by
+   * every worker.
+   *
+   * A full run draws these photos while research is still identifying the
+   * product, so the names this stage writes onto disk are not knowable when it
+   * starts. Deferred rather than awaited up front because only the saving needs
+   * them: the redraw itself is where all the time goes, and it can happen while
+   * research is still out.
+   */
+  let named: Promise<Product> | undefined;
+  const namedProduct = () => {
+    if (!named) named = state.researchReady.then(() => ctx.reloadProduct());
+    return named;
+  };
+
   let done = 0;
 
   // Concurrent rather than one at a time: a run is almost entirely waiting on
@@ -63,7 +79,16 @@ export async function runEnhance(
           signal: ctx.signal,
         });
 
-        const result = await normalizeToSquare(bytes, ctx.productId, baseName);
+        // The picture is drawn; now it needs a name. A file written before
+        // research landed would carry the fallback stem for good, and that stem
+        // is what the store's media library ends up showing.
+        const naming = await namedProduct();
+
+        const result = await normalizeToSquare(
+          bytes,
+          ctx.productId,
+          productBaseName(naming)
+        );
         filename = result.filename;
 
         await addImage(ctx.productId, result.filename, {
@@ -71,7 +96,7 @@ export async function runEnhance(
           // A clean shot of the item itself, which is what a listing's main image is.
           tags: ["main product"],
           derivedFromId: image.id,
-          altHe: product.titleHe || null,
+          altHe: naming.titleHe || null,
           width: result.width,
           height: result.height,
           promptUsed: prompt,

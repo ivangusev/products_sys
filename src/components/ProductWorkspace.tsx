@@ -141,36 +141,40 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   const isJobRunning = isJobActive(job);
 
   /**
-   * Which step of the tracker a running job belongs to.
+   * Which steps of the tracker a running job belongs to.
    *
    * By type rather than by stage, because a single-step run reports the same
    * stage name the full run does - the banner run reports 'generate' like the
    * mix does. The full run is the one case with no type of its own to go on, so
    * there its stage is what says where it has got to.
+   *
+   * More than one at a time only in a full run, which researches the product
+   * while it is already redrawing the supplier photos.
    */
-  const activeStep: JobRun | null = (() => {
-    if (!isJobRunning) return null;
+  const activeSteps: JobRun[] = (() => {
+    if (!isJobRunning) return [];
     switch (job?.type) {
       // A delivery runs through the same queue but is not a step of the
       // pipeline. Without this it would fall to the default below and light up
       // Research, which is not what is happening.
       case JOB_DELIVER:
-        return null;
+        return [];
       case JOB_RESEARCH:
-        return 'research';
+        return ['research'];
       case JOB_ENHANCE:
-        return 'enhance';
+        return ['enhance'];
       case JOB_GENERATE:
-        return 'generate';
+        return ['generate'];
       case JOB_NAS_BANNER:
-        return 'banner';
+        return ['banner'];
       default:
         // A queued full run has no stage yet, and it starts with research.
-        return job?.stage === 'enhance'
-          ? 'enhance'
-          : job?.stage === 'generate'
-          ? 'generate'
-          : 'research';
+        if (job?.stage === 'generate') return ['generate'];
+        if (job?.stage !== 'enhance') return ['research'];
+        // Enhancement owns the counter for as long as it runs, so the stage
+        // says nothing about whether research is still out alongside it. What
+        // says so is whether research has written its answers down yet.
+        return product?.research ? ['enhance'] : ['research', 'enhance'];
     }
   })();
 
@@ -182,11 +186,25 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     generate: 'Image generation',
     banner: 'The banner run',
   };
-  const activeLabel = activeStep
-    ? RUN_LABELS[activeStep]
-    : job?.type === JOB_DELIVER
-      ? 'The delivery'
-      : 'A run';
+  // Two steps at once is the full run and nothing else, so name it as one thing
+  // rather than picking whichever of them to speak for the other.
+  const activeLabel =
+    activeSteps.length > 1
+      ? RUN_LABELS.all
+      : activeSteps.length === 1
+        ? RUN_LABELS[activeSteps[0]]
+        : job?.type === JOB_DELIVER
+          ? 'The delivery'
+          : 'A run';
+
+  /**
+   * The step whose node carries the progress line.
+   *
+   * The job reports one stage at a time, so with two steps live only one of them
+   * has a count to show - the later of the pair, since research reports its
+   * stage once at the start and then leaves the counter to enhancement.
+   */
+  const counterStep: JobRun | null = activeSteps[activeSteps.length - 1] ?? null;
 
   // "Verifying 2 of 5" rather than an undifferentiated spinner - a full run takes
   // minutes, so which stage it is on is the only useful progress signal there is.
@@ -818,7 +836,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             // outranks the delivery too: shipping the product does not turn the
             // images that never got made into images that did.
             const stepState = (step: JobRun): StepState =>
-              activeStep === step
+              activeSteps.includes(step)
                 ? 'active'
                 : warningCount(step) > 0
                 ? 'warning'
@@ -1024,7 +1042,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                           </button>
                         </div>
                         <span className="text-[11px] font-bold text-slate-800 mt-1 leading-tight text-center max-w-[96px]">
-                          {step.state === 'active' && stageLabel ? stageLabel : step.label}
+                          {step.run === counterStep && stageLabel ? stageLabel : step.label}
                         </span>
                       </div>
                     </React.Fragment>

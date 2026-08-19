@@ -61,6 +61,19 @@ export interface PipelineContext {
 /** Accumulated across the run. Each stage reads what earlier stages produced. */
 export interface PipelineState {
   research: ResearchResult | null;
+  /**
+   * Resolves once research has written the product's names, for the stages that
+   * run alongside it rather than after it.
+   *
+   * Already resolved unless a run put research and enhancement in flight
+   * together, so a stage awaiting it in any other run waits for nothing.
+   *
+   * Never rejects. Research failing is the run failing - the phase runner sees
+   * to that - but it must not also discard images that were already drawn and
+   * paid for by the time it happened. Those are saved under whatever name the
+   * product already had, which is what a run without research produces anyway.
+   */
+  researchReady: Promise<void>;
   /** How many rows each stage added, for the closing summary. */
   counts: {
     enhanced: number;
@@ -70,6 +83,7 @@ export interface PipelineState {
 
 export const newState = (): PipelineState => ({
   research: null,
+  researchReady: Promise.resolve(),
   counts: { enhanced: 0, generated: 0 },
 });
 
