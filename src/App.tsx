@@ -520,6 +520,7 @@ export default function App() {
           products={products}
           selectedProductId={selectedProductId}
           onSelectProduct={(id) => navigateToProduct(id)}
+          onGoHome={() => navigateToProduct(null)}
           onOpenNewProductModal={() =>
             setUploadModalState({ isOpen: true, mode: 'create_product' })
           }

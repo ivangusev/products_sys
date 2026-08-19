@@ -14,12 +14,14 @@ import {
   Film,
   Play
 } from 'lucide-react';
-import { ProductSummary, Job, STAGE_LABELS } from '../types';
+import { ProductSummary, Job, STAGE_LABELS, isJobActive } from '../types';
 
 interface ProductSidebarProps {
   products: ProductSummary[];
   selectedProductId: number | null;
   onSelectProduct: (id: number) => void;
+  /** Closes whatever is open and returns to "/" - the brand mark is the way back. */
+  onGoHome: () => void;
   onOpenNewProductModal: () => void;
   onOpenSettingsModal: () => void;
   onRequestDeleteProduct: (product: ProductSummary) => void;
@@ -223,6 +225,7 @@ export const ProductSidebar: React.FC<ProductSidebarProps> = ({
   products,
   selectedProductId,
   onSelectProduct,
+  onGoHome,
   onOpenNewProductModal,
   onOpenSettingsModal,
   onRequestDeleteProduct,
@@ -322,24 +325,52 @@ export const ProductSidebar: React.FC<ProductSidebarProps> = ({
     }
   }, [selectedProductId, filteredProducts]);
 
+  /**
+   * How many products have a run going, anywhere in the catalog.
+   *
+   * The brand mark is the one thing on screen at all times, so it is where "is
+   * this application busy" belongs - the per-product badges only say so for the
+   * rows that happen to be scrolled into view, and the tracker only for the
+   * product that happens to be open.
+   */
+  const busyCount = products.filter((p) => isJobActive(p.job)).length;
+
   return (
     <aside className="w-full md:w-80 lg:w-80 bg-white border-r border-slate-200 flex flex-col h-full shrink-0">
 
       {/* Brand Header */}
       <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-white">
-        <div className="flex items-center gap-2.5">
+        {/* The way back to "/" from anywhere - a product page has no other. */}
+        <button
+          type="button"
+          onClick={onGoHome}
+          className="flex items-center gap-2.5 text-left rounded-lg -m-1 p-1 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 transition-colors group"
+          title={
+            busyCount > 0
+              ? `${busyCount} product${busyCount === 1 ? '' : 's'} processing - click to go to the catalog`
+              : 'Go to the catalog'
+          }
+        >
           {/* New 3D AI Badge Logo */}
           <div className="relative w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 via-purple-600 to-teal-500 p-0.5 shadow-xs flex items-center justify-center shrink-0">
-            <div className="w-full h-full bg-slate-900 rounded-[6px] flex items-center justify-center relative overflow-hidden">
+            {/* A run anywhere in the catalog, pulsing outwards from the mark. */}
+            {busyCount > 0 && (
+              <span className="absolute -inset-1 rounded-xl bg-indigo-500/40 animate-ping" />
+            )}
+            <div
+              className={`w-full h-full bg-slate-900 rounded-[6px] flex items-center justify-center relative overflow-hidden ${
+                busyCount > 0 ? 'animate-pulse' : ''
+              }`}
+            >
               <div className="absolute inset-0 bg-gradient-to-tr from-indigo-600/30 via-transparent to-teal-400/30 opacity-80" />
               <Box className="w-3.5 h-3.5 text-indigo-300 relative z-10 stroke-[2.2]" />
               <Sparkles className="w-2 h-2 text-teal-300 absolute top-0.5 right-0.5 z-10 animate-pulse" />
             </div>
           </div>
-          <h1 className="text-sm font-bold tracking-tight text-slate-900 leading-tight">
+          <h1 className="text-sm font-bold tracking-tight text-slate-900 leading-tight group-hover:text-indigo-700 transition-colors">
             Product Management System
           </h1>
-        </div>
+        </button>
 
         <button
           onClick={onOpenSettingsModal}
