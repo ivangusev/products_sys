@@ -238,7 +238,14 @@ export async function runGenerateNasBanner(
 
   const wanted = planNasBanner(existingGeneratedKinds(product));
   if (wanted.length === 0) {
-    ctx.note("This product already has a NAS banner - delete it to make a new one");
+    // Named for the deal when there is one: turning 1+1 on and pressing the
+    // banner step is exactly the moment a user expects a new banner, and the
+    // reason they are not getting one is worth saying in their own terms.
+    ctx.note(
+      product.dealOnePlusOne
+        ? "This product already has a NAS banner - delete it to have one made for the 1+1 deal"
+        : "This product already has a NAS banner - delete it to make a new one"
+    );
     return;
   }
 
@@ -303,10 +310,14 @@ async function produceImages(
 
   const context: ProductContext = {
     productNameEn: product.title,
+    // Already carries the "1+1" tail when this is a deal: the toggle writes it
+    // into the stored Hebrew name, so the name the banner quotes and the name
+    // the store lists are the same string.
     productNameHe: product.titleHe,
     brand: research.brand,
     modelCode: research.modelCode,
     appearance: research.appearance,
+    isOnePlusOne: product.dealOnePlusOne,
   };
 
   await ctx.checkCancelled();

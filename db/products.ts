@@ -16,6 +16,7 @@ import {
   ImageTag,
   normalizeKind,
 } from "../src/types.js";
+import { dealName } from "../src/lib/deal.js";
 
 // All SQL for products + product_images lives here. Routes never write SQL.
 
@@ -30,6 +31,7 @@ interface ProductRow {
   id: number;
   title: string;
   title_he: string;
+  deal_1_plus_1: number;
   research_json: unknown;
   pipeline_warnings: unknown;
   tokens_used: number | string;
@@ -184,6 +186,7 @@ const mapProduct = (
   id: row.id,
   title: row.title,
   titleHe: row.title_he,
+  dealOnePlusOne: Boolean(row.deal_1_plus_1),
   research: parseResearch(row.research_json),
   pipelineWarnings: parseWarnings(row.pipeline_warnings),
   // BIGINT comes back as a string from mysql2 once it exceeds the safe integer
@@ -372,8 +375,8 @@ export async function getProductSummary(id: number): Promise<ProductSummary | nu
 
 export async function getProduct(id: number): Promise<Product | null> {
   const [productRows] = await pool.query<any[]>(
-    `SELECT id, title, title_he, research_json, pipeline_warnings, tokens_used,
-            created_at, updated_at
+    `SELECT id, title, title_he, deal_1_plus_1, research_json, pipeline_warnings,
+            tokens_used, created_at, updated_at
        FROM products WHERE id = ?`,
     [id]
   );
@@ -416,12 +419,55 @@ export async function setProductNames(
   titleHe: string,
   research: ProductResearch
 ): Promise<void> {
+  // A 1+1 product is listed under its name plus the offer, and research knows
+  // nothing about the offer - it names the object in the photographs. Applying
+  // the tail here rather than in the stage is what stops a re-run silently
+  // dropping it: every write of the Hebrew name goes through this function, so
+  // the stored name carries the offer exactly when the flag says it should.
+  const name = dealName(titleHe, await isDealProduct(id));
+
   await pool.query(
     `UPDATE products
         SET title = ?, title_he = ?, research_json = ?, updated_at = CURRENT_TIMESTAMP(3)
       WHERE id = ?`,
-    [titleEn.slice(0, 255), titleHe.slice(0, 255), JSON.stringify(research), id]
+    [titleEn.slice(0, 255), name.slice(0, 255), JSON.stringify(research), id]
   );
+}
+
+const isDealProduct = async (id: number): Promise<boolean> => {
+  const [rows] = await pool.query<any[]>(
+    "SELECT deal_1_plus_1 FROM products WHERE id = ?",
+    [id]
+  );
+  return Boolean(rows[0]?.deal_1_plus_1);
+};
+
+/**
+ * Marks a product as sold two-for-one, or stops it being.
+ *
+ * The name is rewritten with the flag rather than derived from it at every point
+ * of use: the Hebrew name is what WooCommerce lists, what the image prompts
+ * quote and what the workspace shows, and one stored name is the only way all
+ * three say the same thing. dealName is its own inverse, so toggling back off
+ * gives the product its plain name again and toggling on twice adds one offer.
+ *
+ * Returns false when there is no such product, so the route can answer 404
+ * rather than reporting a success that changed nothing.
+ */
+export async function setProductDeal(id: number, isDeal: boolean): Promise<boolean> {
+  const [rows] = await pool.query<any[]>(
+    "SELECT title_he FROM products WHERE id = ?",
+    [id]
+  );
+  if (rows.length === 0) return false;
+
+  const [result] = await pool.query<any>(
+    `UPDATE products
+        SET deal_1_plus_1 = ?, title_he = ?, updated_at = CURRENT_TIMESTAMP(3)
+      WHERE id = ?`,
+    [isDeal ? 1 : 0, dealName(rows[0].title_he ?? "", isDeal).slice(0, 255), id]
+  );
+  return result.affectedRows > 0;
 }
 
 

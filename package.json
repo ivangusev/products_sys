@@ -10,7 +10,7 @@
     "start": "node dist/server.cjs",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx src/lib/productState.test.ts && tsx src/lib/supplierFilename.test.ts && tsx src/lib/delivery.test.ts"
+    "test": "tsx src/lib/productState.test.ts && tsx src/lib/supplierFilename.test.ts && tsx src/lib/delivery.test.ts && tsx src/lib/deal.test.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.14",

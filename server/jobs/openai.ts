@@ -1228,6 +1228,45 @@ const NAS_BANNER_MESSAGE = [
 ].join("\n");
 
 /**
+ * The extra brief a 1+1 product carries on its banner.
+ *
+ * Added to the message above rather than replacing it: the banner is still the
+ * problem-to-solution one, and the offer is part of how it says what the
+ * customer gets. Two units in the frame because a banner promising two of
+ * something while showing one is the kind of mismatch a shopper notices.
+ *
+ * The offer is written into the wording, never stuck onto the picture. A badge,
+ * a flash or a corner box is a second thing competing with the headline, and it
+ * is not how the store writes these: the Hebrew reads as one phrase - "זוג 1+1
+ * מתלים יוקרתיים" - with the digits sitting inside the sentence, usually early
+ * in it rather than at the end.
+ *
+ * Digits, not letters. The text rules demand Hebrew for every word, and digits
+ * are not words - but a model told to write Hebrew has been known to spell an
+ * offer out in letters, and the store writes this one the same way on every
+ * listing it appears on.
+ */
+const NAS_BANNER_DEAL = [
+  'THE OFFER - this product is sold as a "1+1" deal, so the banner sells the deal',
+  "and not a single unit:",
+  "- Show TWO identical units of the product together in the frame - the same item",
+  "  twice, not two different models, and not one unit with its own reflection.",
+  '- Write "1+1" INSIDE the headline itself, as part of the same Hebrew phrase and',
+  "  in the same typeface and size as the words around it. It reads as part of",
+  "  what the product is, not as an announcement about it.",
+  "- Put it wherever the Hebrew reads naturally, which is usually early in the",
+  '  phrase rather than at the end - "זוג 1+1 מתלים יוקרתיים" is how the store',
+  "  writes it. Do not force it to the end of the line.",
+  "- Do NOT draw the offer as a badge, flash, sticker, roundel, ribbon, sash,",
+  "  corner box, panel or block of its own, and do NOT give it its own supporting",
+  '  line explaining it. There is no second graphic anywhere saying "1+1".',
+  '- Write it in digits exactly as 1+1. Never spell it out in Hebrew letters,',
+  '  never as "2", and never as a price or a percentage.',
+  "- Everything else stays as briefed: one headline, one supporting line, and no",
+  "  further text on the image.",
+].join("\n");
+
+/**
  * Angles to rotate through when a kind is generated more than once in a set.
  *
  * Without these, asking for three banners sends the same prompt three times and
@@ -1315,6 +1354,10 @@ export interface ProductContext {
   modelCode: string;
   /** The visual description research wrote. May be empty on older runs. */
   appearance: string;
+  /** Sold two-for-one. Only the NAS banner draws it: selling the offer is what
+   *  that banner is for, and putting it on every image of the set would leave a
+   *  gallery of near-identical adverts. */
+  isOnePlusOne?: boolean;
 }
 
 /**
@@ -1471,6 +1514,7 @@ export function buildGenerationPrompt(
     // product-on-a-flat-background layout. The message comes first because it is
     // what the picture has to be built around.
     lines.push("", NAS_BANNER_MESSAGE, "", NAS_BANNER_STYLE);
+    if (product.isOnePlusOne) lines.push("", NAS_BANNER_DEAL);
   } else if (KIND_HAS_TEXT[kind]) {
     lines.push("", BANNER_STYLE);
   } else {

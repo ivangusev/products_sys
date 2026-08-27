@@ -412,8 +412,12 @@ export interface Product {
   id: number;
   /** Empty string until the LLM step fills it in. */
   title: string;
-  /** Hebrew translation of the title. Empty until the research stage runs. */
+  /** Hebrew translation of the title. Empty until the research stage runs.
+   *  Carries the "1+1" tail while `dealOnePlusOne` is on - see src/lib/deal.ts. */
   titleHe: string;
+  /** Sold two-for-one. Puts the offer on the end of the Hebrew name and tells the
+   *  NAS banner to sell the deal rather than the single product. */
+  dealOnePlusOne: boolean;
   /** Null until the research stage runs. */
   research: ProductResearch | null;
   /** How many images each pipeline step lost the last time it ran. Empty when

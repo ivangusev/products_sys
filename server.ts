@@ -19,6 +19,7 @@ import {
   deleteProduct,
   addImprovedImage,
   addProductTokens,
+  setProductDeal,
 } from "./db/products.js";
 import {
   getPublicSettings,
@@ -420,6 +421,46 @@ async function startServer() {
     } catch (err: any) {
       console.error("Failed to update image:", err);
       res.status(500).json({ success: false, error: "Failed to update image" });
+    }
+  });
+
+  // 5b. Product settings. The only editable field so far is the 1+1 deal flag:
+  // everything else about a product is written by the pipeline, not by hand (see
+  // the DEFERRED note on PUT /api/products/:id below).
+  //
+  // Toggling it renames the product, so it answers with the whole product - the
+  // workspace shows the new Hebrew name the moment the switch moves, and the
+  // banner step of the tracker starts from a product that already knows.
+  app.patch("/api/products/:id", async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: "Invalid product id" });
+
+    if (typeof req.body.dealOnePlusOne !== "boolean") {
+      return res.status(400).json({
+        success: false,
+        error: "Only dealOnePlusOne can be updated, and it must be true or false.",
+      });
+    }
+
+    try {
+      // A run rewrites the name this would be rewriting, so the two must not
+      // overlap - and a job that has already read the flag would draw a banner
+      // for the wrong offer.
+      if (await getActiveJobForProduct(id)) {
+        return res.status(409).json({
+          success: false,
+          error: "A job is running for this product. Stop it before changing the 1+1 deal.",
+        });
+      }
+
+      const updated = await setProductDeal(id, req.body.dealOnePlusOne);
+      if (!updated) {
+        return res.status(404).json({ success: false, error: "Product not found" });
+      }
+      res.json({ success: true, product: await getProduct(id) });
+    } catch (err: any) {
+      console.error("Failed to update product:", err);
+      res.status(500).json({ success: false, error: "Failed to update product" });
     }
   });
 

@@ -8,6 +8,7 @@ import {
   seoSuffixForKind,
 } from "../openai.js";
 import { readImageFile } from "../images.js";
+import { stripDealSuffix } from "../../../src/lib/deal.js";
 
 /**
  * How many image calls one product may have in flight.
@@ -175,7 +176,14 @@ export async function mapWithConcurrency<T, R>(
  * name to a generic stem when a run has not produced a name yet.
  */
 export function productBaseName(product: Product): string {
-  return product.titleHe.trim() || product.title.trim() || `product-${product.id}`;
+  // Without the offer: safeFileStem strips '+' from a filename, so a 1+1 product
+  // would have every one of its images named `... 11`. The deal belongs on the
+  // listing and on the banner, not in the media library's filenames.
+  return (
+    stripDealSuffix(product.titleHe).trim() ||
+    product.title.trim() ||
+    `product-${product.id}`
+  );
 }
 
 /**

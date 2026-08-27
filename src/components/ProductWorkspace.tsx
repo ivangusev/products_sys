@@ -105,6 +105,10 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     useState<'all' | 'final' | 'raw' | 'ai' | 'banner'>('all');
   const [isZipping, setIsZipping] = useState(false);
   const [jobActionError, setJobActionError] = useState<string | null>(null);
+  // Why the 1+1 switch would not move, if it would not. Kept apart from
+  // jobActionError so a failed toggle does not read as a failed run.
+  const [dealError, setDealError] = useState<string | null>(null);
+  const [isSavingDeal, setIsSavingDeal] = useState(false);
   // True from the click until the server has accepted (or refused) a run.
   const [isStartingRun, setIsStartingRun] = useState(false);
   const [isStartingDelivery, setIsStartingDelivery] = useState(false);
@@ -232,6 +236,42 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
   // A job is under way, or about to be: nothing else may be started.
   const isRunBlocked = isJobRunning || isStartingRun;
+
+  const isDeal = product?.dealOnePlusOne ?? false;
+
+  /**
+   * Turns the 1+1 deal on or off.
+   *
+   * Saved to the product rather than held on screen, because it is a fact about
+   * the product and not a setting for one run: it renames the product - the
+   * Hebrew name gains the offer on the end of it - and every entry into the
+   * pipeline reads it back off the product row. That is what makes the banner
+   * step of the tracker draw the deal without being passed anything, and what
+   * makes the switch still be where the user left it after a reload.
+   *
+   * Blocked while a job runs: that job has already read the flag, and the name
+   * it is writing images and alt text against is the one this would change.
+   */
+  const handleToggleDeal = async () => {
+    if (!product || isSavingDeal || isRunBlocked) return;
+    setIsSavingDeal(true);
+    setDealError(null);
+    try {
+      const res = await fetch(`/api/products/${product.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dealOnePlusOne: !product.dealOnePlusOne }),
+      });
+      const data = await res.json();
+      if (data.success && data.product) onApplyProduct(data.product);
+      else setDealError(data.error || 'Could not change the 1+1 deal.');
+    } catch (e) {
+      console.error('Failed to toggle the 1+1 deal', e);
+      setDealError('Could not reach the server.');
+    } finally {
+      setIsSavingDeal(false);
+    }
+  };
 
   // A delivery is a job like any other, so it blocks - and is blocked by - a
   // pipeline run. Read off the job rather than kept in state, so it stays true
@@ -737,10 +777,10 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
           </div>
 
           {/* Job failure detail + any error from starting/stopping a job. */}
-          {(jobActionError || (job?.status === 'failed' && job.error)) && (
+          {(jobActionError || dealError || (job?.status === 'failed' && job.error)) && (
             <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl flex items-start gap-2">
               <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              <span>{jobActionError || job?.error}</span>
+              <span>{jobActionError || dealError || job?.error}</span>
             </div>
           )}
 
@@ -942,6 +982,42 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                     Pipeline Progress Tracker
                   </span>
                   <div className="flex items-center gap-2">
+
+                    {/* The 1+1 deal, beside the button whose run it changes.
+                        Off unless this product has been marked as one: it changes
+                        the name the store lists and what the banner sells, so it
+                        is never something a product acquires by accident. */}
+                    <button
+                      onClick={handleToggleDeal}
+                      disabled={isRunBlocked || isSavingDeal}
+                      aria-pressed={isDeal}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold flex items-center gap-1.5 border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                        isDeal
+                          ? 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                          : 'bg-white text-slate-500 border-slate-200 hover:text-slate-700 hover:border-slate-300'
+                      }`}
+                      title={
+                        isRunBlocked
+                          ? `${activeLabel} is running - stop it before changing the 1+1 deal`
+                          : isDeal
+                          ? 'Sold as a 1+1 deal: the Hebrew name ends in 1+1, and the NAS banner shows two units with 1+1 written into its headline. Click to turn it off.'
+                          : 'Sell this product as a 1+1 deal: adds 1+1 to the end of the Hebrew name, and has the NAS banner show two units with 1+1 written into its headline.'
+                      }
+                    >
+                      <span
+                        className={`relative w-5 h-2.5 rounded-full transition-colors ${
+                          isDeal ? 'bg-indigo-600' : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 w-1.5 h-1.5 rounded-full bg-white transition-all ${
+                            isDeal ? 'left-3' : 'left-0.5'
+                          }`}
+                        />
+                      </span>
+                      <span>1+1</span>
+                    </button>
+
                     <div className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold flex items-center gap-1.5 border ${overallStatusColor}`}>
                       {isJobRunning ? (
                         <span className="relative flex h-2 w-2">
