@@ -1228,42 +1228,59 @@ const NAS_BANNER_MESSAGE = [
 ].join("\n");
 
 /**
- * The extra brief a 1+1 product carries on its banner.
+ * The extra brief a two-for-one product carries on its banner.
  *
  * Added to the message above rather than replacing it: the banner is still the
- * problem-to-solution one, and the offer is part of how it says what the
- * customer gets. Two units in the frame because a banner promising two of
- * something while showing one is the kind of mismatch a shopper notices.
+ * problem-to-solution one, with the offer in its headline and the terms of it in
+ * a corner. Two units in the frame because a banner promising two of something
+ * while showing one is the kind of mismatch a shopper notices.
  *
- * The offer is written into the wording, never stuck onto the picture. A badge,
- * a flash or a corner box is a second thing competing with the headline, and it
- * is not how the store writes these: the Hebrew reads as one phrase - "זוג 1+1
- * מתלים יוקרתיים" - with the digits sitting inside the sentence, usually early
- * in it rather than at the end.
+ * The digits go into the wording rather than onto the picture: the Hebrew reads
+ * as one phrase - "זוג 1+1 מתלים יוקרתיים" - usually early in the line rather
+ * than at the end, and a badge saying the same thing beside it is a second voice
+ * competing with the headline.
  *
- * Digits, not letters. The text rules demand Hebrew for every word, and digits
- * are not words - but a model told to write Hebrew has been known to spell an
- * offer out in letters, and the store writes this one the same way on every
- * listing it appears on.
+ * One box, one line, and the line is given here word for word rather than
+ * described. Every deal the store runs says this same sentence, and a model
+ * asked to phrase an offer itself writes a different one each time - which is
+ * how a gallery ends up with three banners making three different promises.
+ *
+ * Only the words in brackets from src/lib/deal.ts stay out of the picture. They
+ * are a note to a shopper reading a catalog listing, not something to letter
+ * across a photograph - the box says the same thing in the wording a banner
+ * wants. The digits are not stripped: they belong in the headline.
  */
 const NAS_BANNER_DEAL = [
-  'THE OFFER - this product is sold as a "1+1" deal, so the banner sells the deal',
+  "THE OFFER - this product is sold two-for-one, so the banner sells the pair",
   "and not a single unit:",
   "- Show TWO identical units of the product together in the frame - the same item",
   "  twice, not two different models, and not one unit with its own reflection.",
-  '- Write "1+1" INSIDE the headline itself, as part of the same Hebrew phrase and',
-  "  in the same typeface and size as the words around it. It reads as part of",
-  "  what the product is, not as an announcement about it.",
-  "- Put it wherever the Hebrew reads naturally, which is usually early in the",
-  '  phrase rather than at the end - "זוג 1+1 מתלים יוקרתיים" is how the store',
-  "  writes it. Do not force it to the end of the line.",
-  "- Do NOT draw the offer as a badge, flash, sticker, roundel, ribbon, sash,",
-  "  corner box, panel or block of its own, and do NOT give it its own supporting",
-  '  line explaining it. There is no second graphic anywhere saying "1+1".',
-  '- Write it in digits exactly as 1+1. Never spell it out in Hebrew letters,',
+  '- Write "1+1" INSIDE the headline itself, as part of the same Hebrew phrase',
+  "  and in the same typeface and size as the words around it. Put it wherever",
+  '  the Hebrew reads naturally - "זוג 1+1 מתלים יוקרתיים" is how the store',
+  "  writes it, so it usually sits early in the line rather than at the end. It",
+  "  reads as part of what the product is, not as an announcement about it.",
+  '- Write the digits exactly as 1+1. Never spell them out in Hebrew letters,',
   '  never as "2", and never as a price or a percentage.',
-  "- Everything else stays as briefed: one headline, one supporting line, and no",
-  "  further text on the image.",
+  "- Put ONE box in a corner of the image - a solid, clearly bounded panel that",
+  "  sits on top of the photograph, in the palette already given.",
+  "- Make that box LARGE: it spans between a third and a half of the width of",
+  "  the image, and it is tall enough that its text nearly fills it, with only",
+  "  a comfortable margin inside. It is a headline-weight element of the design,",
+  "  not a caption, a footnote, a watermark or a small print disclaimer.",
+  "- Its text is the second-largest text on the image: clearly smaller than the",
+  "  headline, clearly LARGER than the supporting line and than any button or",
+  "  call to action, set bold, in high contrast against the panel behind it, and",
+  "  still comfortably readable when the whole image is shrunk to a thumbnail.",
+  "- Place it in whichever corner leaves the product and the headline unobscured.",
+  "- Inside that box write exactly this Hebrew line, word for word, and nothing",
+  '  else: "דיל זוגי – המחיר כולל 2 יחידות"',
+  "- Copy it character for character, including the digit 2 and the dash. Do not",
+  "  translate it, do not reword it, do not shorten it, and do not add a second",
+  "  line, a price, a percentage or a call to action inside the box.",
+  "- Those are the only two places the offer appears: the digits inside the",
+  "  headline, and that one box. No badge, flash, sticker, roundel, ribbon or",
+  "  sash anywhere else, and no further line explaining the deal.",
 ].join("\n");
 
 /**

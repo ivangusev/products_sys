@@ -1000,8 +1000,8 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                         isRunBlocked
                           ? `${activeLabel} is running - stop it before changing the 1+1 deal`
                           : isDeal
-                          ? 'Sold as a 1+1 deal: the Hebrew name ends in 1+1, and the NAS banner shows two units with 1+1 written into its headline. Click to turn it off.'
-                          : 'Sell this product as a 1+1 deal: adds 1+1 to the end of the Hebrew name, and has the NAS banner show two units with 1+1 written into its headline.'
+                          ? 'Sold as a 1+1 deal: the Hebrew name ends in 1+1 (דיל זוגי, מקבלים 2 יחידות), and the NAS banner shows two units, 1+1 in its headline and the offer in a corner box. Click to turn it off.'
+                          : 'Sell this product as a 1+1 deal: adds 1+1 (דיל זוגי, מקבלים 2 יחידות) to the end of the Hebrew name, and has the NAS banner show two units, 1+1 in its headline and the offer in a corner box.'
                       }
                     >
                       <span

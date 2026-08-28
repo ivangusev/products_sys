@@ -23,6 +23,7 @@ import {
   mapWithConcurrency,
   supplierImageInput,
 } from "./context.js";
+import { stripDealNote } from "../../../src/lib/deal.js";
 
 // Stage 5 - create new marketing images that do not exist anywhere yet.
 //
@@ -310,10 +311,13 @@ async function produceImages(
 
   const context: ProductContext = {
     productNameEn: product.title,
-    // Already carries the "1+1" tail when this is a deal: the toggle writes it
-    // into the stored Hebrew name, so the name the banner quotes and the name
-    // the store lists are the same string.
-    productNameHe: product.titleHe,
+    // The name as the toggle wrote it, minus the words in brackets. That part -
+    // "(דיל זוגי, מקבלים 2 יחידות)" - is a note to a shopper reading the catalog,
+    // and this is the string the prompt tells the model to letter onto a picture;
+    // the banner says the same thing in its corner box, in a banner's words. The
+    // "1+1" stays: it belongs in the headline, and every other kind quotes the
+    // name the store lists.
+    productNameHe: stripDealNote(product.titleHe),
     brand: research.brand,
     modelCode: research.modelCode,
     appearance: research.appearance,
