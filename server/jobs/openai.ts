@@ -466,6 +466,38 @@ function readStructuredOutput<T>(body: any): T {
 }
 
 // ---------------------------------------------------------------------------
+// Units
+// ---------------------------------------------------------------------------
+
+/**
+ * Which units get written in Hebrew and which keep their Latin symbol.
+ *
+ * Shared by research, generation and enhancement because they were contradicting
+ * each other. Enhancement translated units into Hebrew while generation was told
+ * units "stay in their original Latin form" - so a banner came out reading
+ * "125x85 cm" on a store whose every other image said ס"מ.
+ *
+ * The split is what Israeli listings actually do, not a compromise between the
+ * two old rules. A shopper reads sizes, weights and volumes in Hebrew: ס"מ, ק"ג,
+ * ליטר. Electrical and technical ratings they read as symbols, the way they are
+ * printed on the product itself and quoted in every spec table: 1200W, 18V,
+ * 2000mAh. Writing those out in Hebrew letters looks wrong on a spec line, and
+ * writing a size in Latin looks like an untranslated listing.
+ */
+const UNIT_RULE = [
+  "UNITS - sizes, weights and volumes are written in HEBREW:",
+  '  cm -> ס"מ    mm -> מ"מ    m -> מ\'    inches -> אינץ\'',
+  '  ml -> מ"ל    L -> ליטר    g -> גרם    kg -> ק"ג',
+  "  Keep the numeral exactly as it is and put the Hebrew unit after it:",
+  '  125x85 cm becomes 125x85 ס"מ, 5 L becomes 5 ליטר, 2.5 kg becomes 2.5 ק"ג.',
+  "Electrical and technical ratings keep their Latin symbol, because that is how",
+  "they are printed on the product and quoted in every Israeli spec table:",
+  "  W, V, A, Hz, mAh, RPM, dB - so 1200W, 18V and 2000mAh stay exactly as they are.",
+  "Brand names, model codes and connector names (USB-C, HDMI) also stay Latin, and",
+  "are never transliterated into Hebrew letters.",
+].join("\n");
+
+// ---------------------------------------------------------------------------
 // Stage 1 - research
 // ---------------------------------------------------------------------------
 
@@ -487,6 +519,52 @@ export interface ResearchResult {
    * be carried explicitly or the generated images drift off the real item.
    */
   appearance: string;
+  /**
+   * What the product DOES for its owner, in one English sentence.
+   *
+   * Separate from `appearance` because they answer different questions and the
+   * banner needs this one: appearance says what the object looks like, which is
+   * enough to draw it sitting on a table and says nothing about what putting it to
+   * work looks like. A banner whose job is to show the product being used cannot
+   * be built out of a description of its shape.
+   */
+  primaryFunction: string;
+  /**
+   * Where, by whom and how the product is really used.
+   *
+   * The banner used to invent its own setting, and it invented the same one every
+   * time - a warm living room - because that is what "a realistic home" reads as.
+   * So a folding beach mat got photographed on a lounge floor, and a child's
+   * motorcycle harness got photographed on nobody. The scene is built from this
+   * field now, so it has to name the real place and the real user.
+   */
+  usageContext: string;
+  /**
+   * The product's strongest concrete selling points, verified rather than guessed.
+   *
+   * English, for the image model's own understanding of the product.
+   */
+  keyFeatures: string[];
+  /**
+   * The same selling points in Hebrew, banner-ready.
+   *
+   * Written here rather than translated by the image model, for the same reason
+   * the deal box is given word for word: gpt-image-2 letters supplied strings well
+   * and composes Hebrew copy badly, so anything it has to say is safer arriving
+   * already written.
+   */
+  keyFeaturesHe: string[];
+  /**
+   * The Hebrew banner headline, written by the model that identified the product.
+   *
+   * The headline was the weakest thing on the banner while the image model wrote
+   * it: asked for "the result the customer gets", with only a product name and a
+   * description of the object's shape to go on, it produced fluent Hebrew about
+   * nothing in particular - "פיזור אחיד בכל פעם" on an electric food chopper. The
+   * model that just searched the product up and read its listing is the one that
+   * knows what it does, so it writes the line and the image model letters it.
+   */
+  headlineHe: string;
   /**
    * Index into the supplier photos of the best one to seed generation from.
    *
@@ -585,6 +663,66 @@ const RESEARCH_PROMPT = [
   "  so that someone who has never seen the product could draw it correctly from",
   "  your words alone. Describe only the object, never the photo's background or",
   "  lighting. This text is fed to an image model, so be concrete and visual.",
+  "- primaryFunction: ONE English sentence saying what this product actually DOES",
+  "  for its owner - the job it performs, named as an action, not a category label.",
+  "  'Chops vegetables, meat and herbs to an even texture in seconds at the press of",
+  "  a button' - not 'kitchen appliance', not 'high-quality food preparation tool'.",
+  "  The marketing images are built around this sentence, so name the action.",
+  "- usageContext: 2-3 English sentences on WHERE and by WHOM this product is really",
+  "  used: the actual place, the person who uses it, and how it is held, worn,",
+  "  mounted or positioned while it does its job. Be specific and physical. A folding",
+  "  beach mat is used outdoors on sand or grass, not on a living-room floor. A",
+  "  child's motorcycle harness is worn by a child sitting behind an adult on a",
+  "  moving motorcycle, strapping the two of them together. Give the REAL setting",
+  "  even when the supplier photographed the product somewhere else or against a",
+  "  blank studio background - a wrong answer here puts the product in the wrong",
+  "  place in every image generated from it.",
+  "- keyFeatures: TWO of the product's strongest CONCRETE selling points in English -",
+  "  three only if the third is genuinely as strong as the other two. Each is a short",
+  "  phrase carrying its real number and unit where it has one: '5 L stainless steel",
+  "  bowl', '1200 W motor', 'four titanium-coated blades'.",
+  "  These go onto one short line under a banner headline, so length is a hard",
+  "  constraint, not a preference: the whole list together must read in about eight",
+  "  words. Two strong points beat three, and three beat four every time - a line",
+  "  that runs the width of the image is set in type too small to read.",
+  "  Pick the points a shopper actually decides on. Only what you verified from the",
+  "  photographs or from a listing you matched to this exact item, and never a vague",
+  "  claim like 'high quality', 'multifunctional' or 'easy to use'.",
+  "  NEVER invent a figure and never invent precision. Write the number the source",
+  "  states, as it states it: if the listing says 40 cm, write 40 cm - not 41.6 cm.",
+  "  A decimal you arrived at by converting between inches and centimetres is an",
+  "  invented figure. When you are unsure of a measurement, leave the measurement out",
+  "  and describe the feature without it.",
+  "- keyFeaturesHe: the same points, in the same order, in Hebrew, written the way an",
+  "  Israeli listing writes them.",
+  ...UNIT_RULE.split("\n").map((line) => "  " + line),
+  "  Each one must be a complete, readable Hebrew phrase that stands on its own. A",
+  "  dangling single word is not a feature: 'נשיאה' on its own says nothing, where",
+  "  'רצועת נשיאה' or 'נשיאה קלה' is a phrase. If a point cannot be said in a short",
+  "  complete phrase, drop it rather than abbreviating it into a fragment.",
+  "  'קערת נירוסטה 5 ליטר' and 'עוצמה 1200W' show the shape for one particular",
+  "  appliance - use that shape on whatever THIS product's real specifications are,",
+  "  never those words.",
+  "  These strings get lettered onto a banner word for word, so keep each one short,",
+  "  grammatical, and free of English apart from the units, brands and codes above.",
+  "- headlineHe: the headline for that banner - 3 to 6 Hebrew words naming what THIS",
+  "  product DOES for its owner, or the concrete result it gives them. Write the line",
+  "  this particular product needs; there is no house phrase and no template to fill",
+  "  in. Test what you wrote like this: could the same line sit unchanged on a",
+  "  different product in a different category? If it could, it is wrong - write a",
+  "  more specific one.",
+  "  The examples below show the SHAPE of a right and a wrong answer for one",
+  "  particular product. Never reuse their words. For an electric food chopper",
+  "  'קיצוץ מהיר בלחיצת כפתור' is right, because it names the action the machine",
+  "  performs and how little it asks of you; 'פיזור אחיד בכל פעם' is wrong because it",
+  "  says nothing about the object, and 'הפתרון המושלם לבית' is wrong because it would",
+  "  fit anything in the store. A different product needs a different line built the",
+  "  same way: name its own action, its own result.",
+  "  Natural everyday Hebrew that a shopper would actually say, in the plain register",
+  "  a product listing is written in. No literary, slangy, archaic or unusual words,",
+  "  even where one would be more colourful - if you would not find the word in an",
+  "  ordinary online store listing, do not use it. No brand name, no price, no",
+  "  exclamation mark, no full stop, no slogan, and nothing you did not verify.",
   "- bestImageIndex: the 0-based index of the ONE supplied photograph that shows",
   "  the product most clearly and completely - sharp focus, the whole item in",
   "  frame, an informative angle, minimal clutter or packaging. This photo is used",
@@ -628,6 +766,38 @@ const RESEARCH_SCHEMA = {
         "English visual description of the product itself, concrete enough to " +
         "draw from. Fed to the image model.",
     },
+    primaryFunction: {
+      type: "string",
+      description:
+        "One English sentence naming the job this product performs for its owner, " +
+        "as an action rather than a category",
+    },
+    usageContext: {
+      type: "string",
+      description:
+        "Where, by whom and how the product is really used - the actual setting " +
+        "and the real user, not the one the supplier happened to photograph",
+    },
+    keyFeatures: {
+      type: "array",
+      description:
+        "2-4 verified concrete selling points in English, each with its real " +
+        "number and unit where it has one",
+      items: { type: "string" },
+    },
+    keyFeaturesHe: {
+      type: "array",
+      description:
+        "The same selling points in Hebrew, in the same order, banner-ready and " +
+        "keeping digits and units",
+      items: { type: "string" },
+    },
+    headlineHe: {
+      type: "string",
+      description:
+        "3-6 Hebrew words naming what this product does or the result it gives, " +
+        "specific enough that it could not sit on a different product",
+    },
     bestImageIndex: {
       type: "integer",
       description:
@@ -666,6 +836,11 @@ const RESEARCH_SCHEMA = {
     "searchQueryUsed",
     "sourceUrls",
     "appearance",
+    "primaryFunction",
+    "usageContext",
+    "keyFeatures",
+    "keyFeaturesHe",
+    "headlineHe",
     "bestImageIndex",
     "colorVariants",
   ],
@@ -713,6 +888,28 @@ function readColorVariants(raw: unknown, imageCount: number): ColorVariant[] {
   }
 
   return variants.length >= 2 ? variants : [];
+}
+
+/**
+ * Cleans a selling-point list: printable strings only, and never more of them
+ * than the banner has room for.
+ *
+ * Capped rather than taken whole, because these are joined into one line under a
+ * headline, and that line has to stay narrower than the headline above it. Three
+ * short specs is already the width of a square image; the fourth is what pushes
+ * the line out under the photograph and shrinks the type to fit.
+ *
+ * The prompt asks for two and allows three, so this cap is the backstop rather
+ * than the target - a model that returns five gets the three it led with.
+ */
+const MAX_BANNER_FEATURES = 3;
+
+function readFeatureList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => (typeof entry === "string" ? entry.trim() : ""))
+    .filter(Boolean)
+    .slice(0, MAX_BANNER_FEATURES);
 }
 
 /**
@@ -795,6 +992,11 @@ export async function researchProduct(opts: {
     confidence: parsed.confidence || "low",
     sourceUrls: Array.isArray(parsed.sourceUrls) ? parsed.sourceUrls : [],
     appearance: (parsed.appearance || "").trim(),
+    primaryFunction: (parsed.primaryFunction || "").trim(),
+    usageContext: (parsed.usageContext || "").trim(),
+    keyFeatures: readFeatureList(parsed.keyFeatures),
+    keyFeaturesHe: readFeatureList(parsed.keyFeaturesHe),
+    headlineHe: (parsed.headlineHe || "").trim(),
     bestImageIndex,
     colorVariants: readColorVariants(parsed.colorVariants, opts.imageUrls.length),
     usage: { durationMs: Date.now() - startedAt, tokens: readUsage(body) },
@@ -849,7 +1051,7 @@ const PEOPLE_STYLE = [
   "- Take the PRODUCT from the reference photographs and nothing else. Never copy a",
   "  person, a face, a hand, a skin tone or a body from a reference photograph: those",
   "  photos were shot for Chinese suppliers and their casting does not carry over.",
-  "- Everyday contemporary clothing suited to an Israeli home - no traditional,",
+  "- Everyday contemporary clothing suited to the setting - no traditional,",
   "  regional or period costume, and no religious dress unless the product itself is",
   "  religious.",
   "- Anatomy must be correct: five fingers, a natural grip, no distorted, duplicated",
@@ -968,8 +1170,7 @@ const ENHANCE_PROMPT = [
   "- Keep each piece in the same place, at the same size, in the same style and colour",
   "  as the original. You are translating it, not redesigning the image.",
   "- Hebrew reads right to left; lay each translated line out accordingly.",
-  "- DO translate units into Hebrew, keeping the numeral: 150ml -> 150 מ\"ל,",
-  '  28cm -> 28 ס"מ, 18V -> 18 וולט, 2.5kg -> 2.5 ק"ג, 1L -> 1 ליטר.',
+  ...UNIT_RULE.split("\n"),
   "- Do NOT translate or transliterate brand names, logos, model codes or",
   "  certification marks (CE, UL, RoHS) - those stay exactly as they are.",
   "- Do not add text anywhere the original had none, and do not remove text that",
@@ -1089,6 +1290,7 @@ export async function improveImageWithPrompt(opts: {
   return { bytes, prompt, usage };
 }
 
+
 // ---------------------------------------------------------------------------
 // Stage 5 - generation
 // ---------------------------------------------------------------------------
@@ -1133,9 +1335,10 @@ const KIND_BRIEFS: Record<ImageKind, string> = {
     "across the top naming its single most compelling selling point, and one or two " +
     "small outlined callout labels placed beside the exact parts they describe.",
   nasbanner:
-    "A photographic lifestyle banner carrying a problem-to-solution message: a real " +
-    "scene of someone enjoying the result this product gives them, with a Hebrew " +
-    "headline naming that result, a short supporting line, and a call-to-action button.",
+    "A photographic banner showing THIS product doing its job, in the real place it " +
+    "is used, close enough that both the product and what it is for are obvious at a " +
+    "glance - with a Hebrew headline naming what it does, a line of its real specs, " +
+    "and a call-to-action button.",
   size: "The product beside a familiar everyday object for scale.",
   color:
     "A numbered grid of identical shots of the product, one cell per colour it is " +
@@ -1186,62 +1389,117 @@ const BANNER_STYLE = [
  * The opposite construction to BANNER_STYLE, deliberately. That one is a product
  * shot with copy added: flat background, item centred, the picture serving the
  * text. This one is a photograph first - a real scene, filling the frame, with the
- * copy laid into an empty part of it. The product is often small in frame or barely
- * visible, because the subject is the outcome the customer gets rather than the
- * object they buy.
+ * copy laid into an empty part of it.
  *
- * The message is what makes it work. The headline names the AFTER state and lets
- * the problem be understood by implication - "smooth feet at home" tells you both
- * what you get and what you currently put up with, without ever saying anything
- * unpleasant. Naming the problem outright reads as an accusation on a product page,
- * so the prompt is explicit that only the resolved state is shown and stated.
+ * What it is NOT any more is a mood picture. The brief used to say the feeling was
+ * the subject and that the product "does not have to dominate", and the pictures
+ * that came back were exactly that: a relaxed person with soft eyes in a warm
+ * living room, and somewhere in the frame an object you could not identify or work
+ * out the use of. A folding beach mat was shot on a lounge floor; a child's
+ * motorcycle harness was shot with no motorcycle and no child. Both are banners
+ * for nothing in particular.
+ *
+ * So the order is fixed here: the product doing its job is the subject, the place
+ * it is really used is the setting, and a person appears only when the product
+ * needs one to be understood - and then they are shown using it, not enjoying it.
+ * The two things a stranger must be able to say after two seconds are what the
+ * object is and what it is for.
+ *
+ * The message still works by implication rather than accusation: the picture and
+ * the headline show the resolved state, never the problem. That part was never
+ * what was broken.
  */
 const NAS_BANNER_STYLE = [
   "LAYOUT AND STYLE - follow these exactly, they are a house style:",
   "",
   "THE PHOTOGRAPH:",
-  "- This is a PHOTOGRAPH first, not a graphic. A real, natural, warmly lit scene in",
-  "  a realistic home fills the ENTIRE frame, edge to edge. No flat colour panel, no",
-  "  studio backdrop, no cut-out product floating on a background.",
-  "- Show a local person comfortably enjoying the RESULT this product gives them - relaxed,",
-  "  at ease, mid-moment, eyes often closed or gaze soft. The product is present, in",
-  "  use or resting naturally to hand, but it does not have to dominate: the feeling",
-  "  is the subject.",
-  "- Composition: the person sits in the RIGHT half of the frame. The LEFT half is the",
-  "  calmer, emptier part of the room, and all text goes there. Never place text over",
-  "  the person's face or over the product.",
+  "- This is a PHOTOGRAPH first, not a graphic. A real, natural, well-lit scene fills",
+  "  the ENTIRE frame, edge to edge. No flat colour panel, no studio backdrop, no",
+  "  cut-out product floating on a background.",
+  "- THE SUBJECT IS THE PRODUCT DOING ITS JOB. Not a mood, not a feeling, not a",
+  "  lifestyle. The picture has one job: someone glancing at it for two seconds must",
+  "  be able to say what this object is and what it is for.",
+  "- The product is the largest and sharpest thing in the photograph, in clear focus,",
+  "  unobstructed, shown from an angle where its shape reads. It fills a substantial",
+  "  part of the frame - roughly a third of the image or more. Never small, never",
+  "  half out of frame, never blurred into the background, never hidden behind a",
+  "  person, a hand or a prop, and never merely 'present in the scene'.",
+  "- Show it MID-USE - actually performing the task it exists for, at the moment that",
+  "  task is most legible. If it holds something, it is holding it. If it cuts,",
+  "  chops, cleans, charges, lights, carries or supports something, that is happening",
+  "  in the picture. If it is worn or mounted, it is worn or mounted, on or to the",
+  "  thing it attaches to, the right way round.",
+  "- THE SETTING is the real place this product is used, taken from the usage notes",
+  "  given above - not a generic living room. Outdoor products are outdoors, kitchen",
+  "  products are in a kitchen, vehicle products are on or in the vehicle, bathroom",
+  "  products are in a bathroom. Include whatever else has to be in shot for the use",
+  "  to make sense: the motorcycle, the sand, the countertop, the wall it mounts to.",
+  "  A product photographed in the wrong place makes the whole banner useless, so",
+  "  when the usage notes and the reference photograph disagree, follow the notes.",
+  "- Composition: the product and its action sit in the RIGHT half of the frame. The",
+  "  LEFT half is the calmer, emptier part of the scene, and all text goes there.",
+  "  Never place text over the product or over a face.",
   "- Legibility: lay a soft dark gradient over the upper LEFT of the photograph,",
   "  deepest in the top-left corner and fading away to nothing by the middle of the",
   "  image and again towards the bottom. It must read as shadow falling across a",
-  "  photograph - never as a solid box, panel, rectangle or hard edge.",
+  "  photograph - never as a solid box, panel, rectangle or hard edge. The fade is",
+  "  gradual across a wide distance: at no point is there a visible line, seam or",
+  "  step where the darkened part meets the bright part of the picture.",
   "",
   "THE TEXT BLOCK - all of it in the left half, over the darkened area:",
-  "- The headline and the supporting line share ONE common right-hand edge, at about",
+  "- The headline and the spec line share ONE common right-hand edge, at about",
   "  three-fifths of the way across the image from the left. Hebrew reads right to",
   "  left, so both are flush to that right edge and run leftwards.",
+  "- Neither line may be wider than that: the whole text block stays inside the left",
+  "  three-fifths of the image and inside the darkened area. Nothing runs on into the",
+  "  bright part of the photograph, and nothing runs off the edge. If a line will not",
+  "  fit, set it smaller within the sizes given - never widen the block to hold it.",
   "- 1. HEADLINE: 3-6 Hebrew words broken across exactly TWO lines, starting near the",
-  "     top of the image. Very large and heavy - by far the biggest thing in the",
+  "     top of the image. Very large and heavy - by far the biggest text in the",
   "     picture, each line roughly a twelfth of the image height. Tight line spacing,",
   "     the two lines sitting close together. Warm off-white cream, close to #F2EDE7.",
-  "- 2. SUPPORTING LINE: one short Hebrew line directly beneath the headline, ending",
-  "     in a full stop. Regular weight, much smaller than the headline - roughly a",
-  "     third of its size - in the same cream, flush to the same right edge.",
-  "- 3. CALL-TO-ACTION BUTTON, below the supporting line and set well to the LEFT of",
+  "     The exact words are given to you above - letter them, do not write your own.",
+  "- 2. SPEC LINE: one short Hebrew line directly beneath the headline, carrying this",
+  "     product's own specifications, each separated from the next by a thin vertical",
+  "     bar. Regular weight, much smaller than the headline - roughly a third of its",
+  "     size - in the same cream, flush to the same right edge. No full stop at the",
+  "     end. It must be clearly SHORTER than the headline above it and must sit",
+  "     entirely within the darkened area; it never stretches across the image. The",
+  "     exact wording is given to you above: copy that, character for character,",
+  "     keeping every digit, unit and bar as written. Write nothing here that was not",
+  "     given to you, and do not pad the line out to fill the width.",
+  "- 3. CALL-TO-ACTION BUTTON, below the spec line and set well to the LEFT of",
   "     it, near the left edge of the image rather than under the text's right edge:",
   "     a rectangular OUTLINE only - a thin cream border, corners square or barely",
   "     rounded, completely transparent inside so the photograph shows through. Never",
   "     filled with colour. Inside it, centred, the Hebrew words 'קנה עכשיו' in the",
-  "     same cream at the supporting line's size and weight, with generous space",
+  "     same cream at the spec line's size and weight, with generous space",
   "     between the words and the border.",
   "- 4. ARROW: ONE thin, hand-drawn, gently curving arrow in the same cream. It starts",
-  "     just below the LEFT end of the supporting line, curves down and to the left,",
+  "     just below the LEFT end of the spec line, curves down and to the left,",
   "     and its single arrowhead points at the right-hand side of the button. Thin",
   "     line, no thicker than the button's border. One arrow only - no other arrows,",
   "     lines, flourishes or decoration anywhere in the image.",
   "",
+  "PEOPLE - only if the product needs one:",
+  "- Include a person ONLY when the product cannot be understood without one: it is",
+  "  worn, held, carried, ridden in, or operated by hand. A product that works on its",
+  "  own - an appliance on a counter, a mat on the ground, a light on a wall - is",
+  "  shown on its own, and the banner is better for it.",
+  "- When a person is in the picture they are USING the product, hands on it, engaged",
+  "  in the task. Not posing beside it, not admiring it, not relaxing near it, and",
+  "  not gazing softly into the distance while it sits nearby.",
+  "- They are the supporting element, never the subject. Frame them so the product",
+  "  stays the biggest and clearest thing in the picture - hands and torso, cropped",
+  "  at the shoulders, or turned towards what they are doing. A face is optional and",
+  "  a full portrait is wrong.",
+  "- If the product is used ON or FOR a specific person - a child, a baby, a pet -",
+  "  that is who must appear, doing what they really do with it. A child's harness",
+  "  needs the child wearing it.",
+  "",
   "TYPOGRAPHY AND COLOUR:",
   "- ONE clean, modern, geometric Hebrew sans-serif for every word in the image. The",
-  "  headline is heavy; the supporting line and the button label are regular weight.",
+  "  headline is heavy; the spec line and the button label are regular weight.",
   "  No script, serif, handwritten or decorative lettering, no outlines, no embossing,",
   "  no drop shadows on the letters.",
   "- Every piece of text, the arrow and the button border are the SAME warm off-white",
@@ -1261,15 +1519,21 @@ const NAS_BANNER_STYLE = [
  * picture, and it is the half that decides whether the banner sells anything.
  */
 const NAS_BANNER_MESSAGE = [
-  "THE MESSAGE - this banner has to tell a problem-to-solution story:",
-  "- Work out what everyday frustration this product removes, then show and name only",
-  "  the resolved state - the after, never the before.",
-  "- The headline is the RESULT the customer gets, in their own words, not a product",
-  "  specification and not a feature list. Something a person would actually want,",
-  "  phrased so the problem it ends is understood without being spelled out.",
-  "- The supporting line says how the product delivers that result - the reassuring",
-  "  detail that makes the promise believable. One short line, no more.",
-  "- Never show or describe the problem itself: no discomfort, no mess, no damage, no",
+  "THE MESSAGE - what this banner has to communicate:",
+  "- In order: WHAT this product is, WHAT it does, and the concrete benefit of that.",
+  "  Everything in the picture and everything in the copy serves those three.",
+  "- The headline names the product's own function or the specific result it gives.",
+  "  It must be a line that could not be moved onto a different product in a",
+  "  different category. A generic promise - a perfect solution, a better home, an",
+  "  even result every time - is a failed headline even when the Hebrew is beautiful.",
+  "- The spec line carries the product's strongest verified specifications, the real",
+  "  numbers, so the promise is believable. Never invent a figure, and never state a",
+  "  capacity, wattage, size or count that was not given to you.",
+  "- The picture carries the same message the copy does. A viewer who cannot read",
+  "  Hebrew should still learn what the product is and what it does from the",
+  "  photograph alone, and a viewer who reads only the headline should recognise the",
+  "  object underneath it as the thing that line is about.",
+  "- Show the resolved state, never the problem: no discomfort, no mess, no damage, no",
   "  before-and-after split, no unhappy person, no red crosses, warning signs or",
   "  prohibition symbols anywhere in the image.",
 ].join("\n");
@@ -1307,6 +1571,9 @@ const NAS_BANNER_DEAL = [
   '  the Hebrew reads naturally - "זוג 1+1 מתלים יוקרתיים" is how the store',
   "  writes it, so it usually sits early in the line rather than at the end. It",
   "  reads as part of what the product is, not as an announcement about it.",
+  "- Where a headline was given to you word for word above, add the digits into",
+  "  that line rather than writing a new headline around them. Adding them is the",
+  "  only change to it you are permitted: keep every other word exactly as given.",
   '- Write the digits exactly as 1+1. Never spell them out in Hebrew letters,',
   '  never as "2", and never as a price or a percentage.',
   "- Put ONE box in a corner of the image - a solid, clearly bounded panel that",
@@ -1316,7 +1583,7 @@ const NAS_BANNER_DEAL = [
   "  a comfortable margin inside. It is a headline-weight element of the design,",
   "  not a caption, a footnote, a watermark or a small print disclaimer.",
   "- Its text is the second-largest text on the image: clearly smaller than the",
-  "  headline, clearly LARGER than the supporting line and than any button or",
+  "  headline, clearly LARGER than the spec line and than any button or",
   "  call to action, set bold, in high contrast against the panel behind it, and",
   "  still comfortably readable when the whole image is shrunk to a thumbnail.",
   "- Place it in whichever corner leaves the product and the headline unobscured.",
@@ -1360,8 +1627,8 @@ const KIND_VARIATIONS: Record<ImageKind, string[]> = {
   // One entry only: exactly one of these is made per product, so there is never a
   // repeat to steer somewhere different.
   nasbanner: [
-    "Lead on the single result the customer most wants from this product, in the " +
-      "room where they would most naturally enjoy it.",
+    "Lead on the product's main function, shown being performed in the real place " +
+      "this product is used.",
   ],
   feature: [
     "Lead on the product's single strongest selling point.",
@@ -1418,6 +1685,19 @@ export interface ProductContext {
   modelCode: string;
   /** The visual description research wrote. May be empty on older runs. */
   appearance: string;
+  /** What the product does, as one sentence. Empty on rows researched before it
+   *  was asked for; the prompt then falls back to the name and the appearance. */
+  primaryFunction?: string;
+  /** Where and by whom it is really used. Decides the setting of a banner, so a
+   *  product researched before this existed gets a weaker one. */
+  usageContext?: string;
+  /** Verified selling points in English, for the model's understanding. */
+  keyFeatures?: string[];
+  /** The same points in Hebrew, lettered onto the banner verbatim. */
+  keyFeaturesHe?: string[];
+  /** The Hebrew banner headline research wrote, lettered onto the banner
+   *  verbatim. Empty means the image model has to compose one itself. */
+  headlineHe?: string;
   /** Sold two-for-one. Only the NAS banner draws it: selling the offer is what
    *  that banner is for, and putting it on every image of the set would leave a
    *  gallery of near-identical adverts. */
@@ -1514,6 +1794,89 @@ export function buildColorGridPrompt(
 }
 
 /**
+ * What the product does and where it is used, for the image model.
+ *
+ * The gap this fills is the one that produced a beach mat on a living-room floor.
+ * `appearance` describes the object well enough to draw it, and an image model
+ * given nothing else will place it in the most statistically ordinary setting it
+ * knows - which is a warm living room, whatever the product is. Naming the real
+ * function and the real setting is the whole fix; the banner style then has
+ * something concrete to build a scene around.
+ *
+ * Empty for products researched before these fields existed, in which case the
+ * prompt reads exactly as it did before.
+ */
+function productFactsBlock(product: ProductContext): string[] {
+  const facts: string[] = [];
+
+  if (product.primaryFunction) {
+    facts.push("WHAT IT DOES - the job this product performs:", product.primaryFunction, "");
+  }
+  if (product.usageContext) {
+    facts.push(
+      "WHERE AND HOW IT IS USED - this is the real setting, use it rather than",
+      "inventing one, even if the reference photograph was shot somewhere else:",
+      product.usageContext,
+      ""
+    );
+  }
+  if (product.keyFeatures?.length) {
+    facts.push(
+      "ITS VERIFIED FEATURES - the only specifications you may rely on. Do not",
+      "invent, round or add to them:",
+      ...product.keyFeatures.map((feature) => `- ${feature}`),
+      ""
+    );
+  }
+
+  return facts;
+}
+
+/**
+ * The exact Hebrew copy the NAS banner has to letter, when research wrote it.
+ *
+ * Given word for word rather than described, on the same reasoning as the deal
+ * box: gpt-image-2 reproduces a supplied string well and composes Hebrew copy
+ * badly, and the copy is the half of this banner that was going wrong. When
+ * research produced nothing - an older product row - this returns nothing and
+ * the style block's own instructions stand, which is the previous behaviour.
+ */
+function nasBannerCopy(product: ProductContext): string[] {
+  const lines: string[] = [];
+
+  if (product.headlineHe) {
+    lines.push(
+      "THE HEADLINE - write exactly this Hebrew line and nothing else, broken across",
+      "two lines wherever it reads naturally. Copy it character for character. Do not",
+      "translate it, reword it, shorten it, extend it or add punctuation to it:",
+      `  ${product.headlineHe}`,
+      // The offer is the one permitted edit, and it has to be named here as well
+      // as in the deal block: a headline given "character for character" and then
+      // asked further down to carry a "1+1" is a contradiction, and the model
+      // resolves contradictions by picking one instruction and dropping the other.
+      ...(product.isOnePlusOne
+        ? [
+            "The ONE change you may make to it is inserting the offer - see THE OFFER",
+            "below for where the digits go. Nothing else about the line changes.",
+          ]
+        : []),
+      ""
+    );
+  }
+
+  if (product.keyFeaturesHe?.length) {
+    lines.push(
+      "THE SPEC LINE - write exactly this, character for character, keeping every",
+      "digit, unit and separator as given:",
+      `  ${product.keyFeaturesHe.join(" | ")}`,
+      ""
+    );
+  }
+
+  return lines;
+}
+
+/**
  * Builds the prompt for one generated marketing image. Exported for testing.
  *
  * Carries the research findings explicitly - name, brand, model code and the
@@ -1554,6 +1917,11 @@ export function buildGenerationPrompt(
     "THE PRODUCT - this is the actual item, reproduce it faithfully:",
     product.appearance || `${product.productNameEn}, as shown in the reference photograph.`,
     "",
+    // What the object DOES and where it is used, kept apart from what it looks
+    // like. Every kind benefits - a product_use shot has the same problem the
+    // banner had, being asked to show "its main task" with nothing saying what
+    // that task is - so this block is not conditional on the kind.
+    ...productFactsBlock(product),
     "The product must look exactly like the one in the reference photograph - same",
     "shape, colour, proportions, logos and details. Do not redesign it, do not",
     "invent features it does not have, and do not add branding it does not carry.",
@@ -1563,10 +1931,11 @@ export function buildGenerationPrompt(
     "TEXT RULES - these are strict:",
     "- Every word you write must be in HEBREW. No English words, phrases or",
     "  sentences anywhere in the image.",
-    "- The only exception is brand names, model codes and units (18V, 500ml, USB-C),",
-    "  which stay in their original Latin form exactly as they appear on the product.",
-    "  Do not transliterate them into Hebrew letters.",
+    "",
+    UNIT_RULE,
+    "",
     "- Keep the headline to about 3-6 words, and any other line of text to 2-5 words.",
+    "  A line this brief gives you word for word is exempt: write that one in full.",
     "- Hebrew reads right to left - lay text out accordingly, and right-align it.",
     `- If a product name is shown, use exactly: ${product.productNameHe}`,
     "- Prefer fewer words. Leaving a label out is better than writing one with",
@@ -1576,8 +1945,9 @@ export function buildGenerationPrompt(
   if (kind === "nasbanner") {
     // Its own treatment: a photograph carrying copy, rather than BANNER_STYLE's
     // product-on-a-flat-background layout. The message comes first because it is
-    // what the picture has to be built around.
-    lines.push("", NAS_BANNER_MESSAGE, "", NAS_BANNER_STYLE);
+    // what the picture has to be built around, then the words to letter, then the
+    // layout that places them.
+    lines.push("", NAS_BANNER_MESSAGE, "", ...nasBannerCopy(product), NAS_BANNER_STYLE);
     if (product.isOnePlusOne) lines.push("", NAS_BANNER_DEAL);
   } else if (KIND_HAS_TEXT[kind]) {
     lines.push("", BANNER_STYLE);

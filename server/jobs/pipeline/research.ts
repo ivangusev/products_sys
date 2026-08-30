@@ -50,6 +50,14 @@ export async function runResearch(
     // learned instead of paying for the same answers again.
     appearance: research.appearance,
     bestImageIndex: research.bestImageIndex,
+    // What the object does, where it is used, and the banner copy written from
+    // that. Stored for the same reason appearance is: a later banner-only run
+    // needs them and should not have to pay for this call again.
+    primaryFunction: research.primaryFunction,
+    usageContext: research.usageContext,
+    keyFeatures: research.keyFeatures,
+    keyFeaturesHe: research.keyFeaturesHe,
+    headlineHe: research.headlineHe,
   });
 
   if (!research.productNameHe) {
@@ -70,6 +78,14 @@ export async function runResearch(
  * - an empty appearance is a prompt with less detail in it, and index 0 is the
  * first supplier photo, which is what the whole pipeline used before research
  * started choosing.
+ *
+ * The banner copy is the exception that re-runs rather than falls back. A row
+ * stored before those fields existed has no headline, no spec line and no
+ * statement of what the product is for - and a banner built without them is
+ * exactly the banner this was changed to stop making: a generic Hebrew line over
+ * a product in an invented setting. Re-researching costs one call, once, the
+ * first time an old product has a banner made; making the bad banner instead
+ * costs an image call and then a person's time.
  */
 export async function runResearchIfMissing(
   ctx: PipelineContext,
@@ -80,6 +96,14 @@ export async function runResearchIfMissing(
 
   if (!stored || !product.titleHe.trim()) return runResearch(ctx, state);
 
+  // See above: without the banner copy there is nothing to letter onto a banner.
+  if (!stored.headlineHe || !stored.primaryFunction) {
+    ctx.note(
+      "Re-running research: this product was researched before banner copy was recorded"
+    );
+    return runResearch(ctx, state);
+  }
+
   state.research = {
     productNameEn: product.title,
     productNameHe: product.titleHe,
@@ -89,6 +113,11 @@ export async function runResearchIfMissing(
     searchQueryUsed: stored.searchQueryUsed,
     sourceUrls: stored.sourceUrls,
     appearance: stored.appearance ?? "",
+    primaryFunction: stored.primaryFunction ?? "",
+    usageContext: stored.usageContext ?? "",
+    keyFeatures: stored.keyFeatures ?? [],
+    keyFeaturesHe: stored.keyFeaturesHe ?? [],
+    headlineHe: stored.headlineHe ?? "",
     bestImageIndex: stored.bestImageIndex ?? 0,
     colorVariants: stored.colorVariants ?? [],
     // Nothing was spent getting this back out of the database.

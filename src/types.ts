@@ -403,6 +403,19 @@ export interface ProductResearch {
   /** How the product physically looks, as the model that saw the photos described
    *  it. Feeds the image prompts; absent on rows written before it was stored. */
   appearance?: string;
+  /** What the product does, in one sentence. Absent on rows researched before the
+   *  banner started needing it - see runResearchIfMissing, which re-researches
+   *  rather than making a banner without it. */
+  primaryFunction?: string;
+  /** Where, by whom and how it is really used. Decides the setting of a banner. */
+  usageContext?: string;
+  /** Verified selling points in English, for the image model to work from. */
+  keyFeatures?: string[];
+  /** The same points in Hebrew, lettered onto the banner verbatim. */
+  keyFeaturesHe?: string[];
+  /** The Hebrew banner headline, written at research time rather than by the
+   *  image model - which was fluent about nothing in particular. */
+  headlineHe?: string;
   /** Index into the supplier photos of the clearest one, used as the reference a
    *  generated image is drawn from. Absent on older rows. */
   bestImageIndex?: number;

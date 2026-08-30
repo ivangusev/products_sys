@@ -321,6 +321,14 @@ async function produceImages(
     brand: research.brand,
     modelCode: research.modelCode,
     appearance: research.appearance,
+    // What the product is for, where it is used, and the Hebrew copy research
+    // wrote from that. The banner is built around these; the other kinds use the
+    // first three to place the product somewhere it plausibly belongs.
+    primaryFunction: research.primaryFunction,
+    usageContext: research.usageContext,
+    keyFeatures: research.keyFeatures,
+    keyFeaturesHe: research.keyFeaturesHe,
+    headlineHe: research.headlineHe,
     isOnePlusOne: product.dealOnePlusOne,
   };
 
