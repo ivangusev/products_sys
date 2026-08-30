@@ -882,8 +882,9 @@ const KIND_MAY_SHOW_PEOPLE: Record<ImageKind, boolean> = {
 
 const ENHANCE_PROMPT = [
   "Enhance this product photograph for an Israeli online store listing. Three jobs:",
-  "improve the image quality, recast any person shown, and translate the overlaid",
-  "captions into Hebrew.",
+  "improve the image quality, recast any person shown, and translate the captions a",
+  "designer laid over the photograph into Hebrew. Text that is part of the product",
+  "itself is never touched.",
   "",
   "Improve the image quality: increase sharpness and fine detail, reduce noise,",
   "grain and JPEG artefacts, correct exposure and white balance, make the colours",
@@ -917,16 +918,51 @@ const ENHANCE_PROMPT = [
   "",
   "TRANSLATE THE OVERLAY TEXT ONLY. This image is for an Israeli store.",
   "",
-  "Translate into HEBREW only the graphic text laid over the photograph - marketing",
-  "captions, feature callouts, arrows and banners, annotation labels: wording that a",
-  "designer added on top of the picture and that does not physically exist in the",
-  "scene.",
+  "Before you touch ANY text, decide which of two kinds it is. Apply this test to",
+  "every single piece of text in the picture, one at a time:",
   "",
-  "Leave ALL text that is physically part of what was photographed exactly as it is,",
-  "in its original language. That means anything printed, moulded, engraved, etched or",
-  "stickered onto the product itself, its controls, its rating plate or its packaging.",
+  "  Would this text still be there if the photograph did not exist - if the real",
+  "  object were sitting on a table in front of you?",
+  "",
+  "  YES -> it is PRODUCT TEXT. Leave it completely untouched.",
+  "  NO, a designer added it on top of the picture -> it is OVERLAY TEXT. Translate it.",
+  "",
+  "PRODUCT TEXT - NEVER TRANSLATE, NEVER REWRITE, NEVER REDRAW. This is an absolute",
+  "rule and it overrides every other instruction in this brief. It covers any wording",
+  "that is physically on the object, whatever language it is in, including:",
+  "- Sewn-on, woven, embroidered, screen-printed, heat-pressed or glued labels,",
+  "  patches, badges, tags, tabs and emblems on fabric, leather, webbing or straps.",
+  "- Text printed, moulded, engraved, etched, embossed, laser-marked, painted or",
+  "  stickered onto the product body, its buttons and controls, its rating or",
+  "  warning plate, its cabling, its packaging, its box or its manual.",
+  "- Text on anything else really present in the scene: signage, a screen, a garment,",
+  "  a prop, a wall.",
+  "",
+  "For product text, every letter, word, language, glyph, layout, curve, alignment,",
+  "colour and stitch stays byte-for-byte as photographed. Do not translate it into",
+  "Hebrew. Do not translate it out of Hebrew. Do not translate part of it and keep",
+  "the rest. Do not reflow or re-letter it. Do not tidy, straighten or sharpen it",
+  "beyond the general quality pass. If a label carries two languages, both stay.",
+  "You may only make the existing letterforms clearer - never different.",
+  "",
+  "A sewn-on patch or a printed label is the single most common mistake here. It sits",
+  "flat on the product and reads like a caption, so it looks translatable - it is not.",
+  "It is part of the object the customer receives. If text sits on a patch, a label,",
+  "a tag or any surface of the product, it is PRODUCT TEXT even when it is pure",
+  "marketing wording, even when it is a slogan, and even when it is in English.",
+  "",
   "Someone buying this receives the real object with that original wording on it, so",
   "changing it would misrepresent the item.",
+  "",
+  "OVERLAY TEXT is only what a designer composited on top of the finished photograph:",
+  "marketing captions, feature callouts with leader lines or arrows, annotation",
+  "labels, promotional banners and price flashes. It floats above the scene, it is",
+  "unaffected by the scene's lighting, perspective, folds, creases or shadows, and it",
+  "would vanish if you had the real object in your hands. Translate that into HEBREW.",
+  "",
+  "If you are not certain which kind a piece of text is, treat it as PRODUCT TEXT and",
+  "leave it alone. Leaving a caption in English is a small miss; rewriting the",
+  "product is a defect.",
   "",
   "Within the overlay text you do translate:",
   "- Keep each piece in the same place, at the same size, in the same style and colour",
@@ -939,12 +975,15 @@ const ENHANCE_PROMPT = [
   "- Do not add text anywhere the original had none, and do not remove text that",
   "  carries meaning. If a piece of overlay text is too small or blurred to read",
   "  reliably, leave it exactly as it is rather than guessing at it.",
+  "- Overlay text already written in Hebrew is already done: leave it as it is.",
   "",
-  "If the photograph has no overlay text at all, change no text whatsoever - just",
-  "improve the image quality.",
+  "If the photograph has no overlay text at all - and most supplier photographs of a",
+  "bare product have none - change no text whatsoever. Every word in the picture then",
+  "belongs to the product, and the job is the quality pass and the recast alone.",
   "",
   "The result must look like the same photograph, taken with a better camera, shot",
-  "with a local model, with any added-on captions now in Hebrew.",
+  "with a local model, with any added-on captions now in Hebrew - and with every word",
+  "that lives on the product itself completely unchanged.",
 ].join("\n");
 
 /**
@@ -967,6 +1006,14 @@ const ENHANCE_PROMPT = [
  * marketing copy and should speak Hebrew, but wording moulded or printed onto the
  * product is a description of the object the customer actually receives, and
  * translating that would misrepresent it.
+ *
+ * That split gets a disproportionate amount of the prompt because the model kept
+ * getting it wrong in one specific way: a sewn-on label or printed patch sits flat
+ * against the product and reads like a caption, so it was being translated along
+ * with the real captions - rewriting the goods rather than the marketing. Hence the
+ * explicit "would this text exist if you held the real object" test, the list of
+ * label-shaped surfaces, and the instruction to fall back to leaving text alone
+ * whenever the classification is unclear.
  */
 export async function enhanceImage(opts: {
   apiKey: string;
