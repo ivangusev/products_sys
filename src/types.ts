@@ -224,10 +224,53 @@ export const DELIVERY_STATUS_LABELS: Record<DeliveryStatus, string> = {
 export const isDeliveryFinished = (status: string): boolean =>
   status === 'done' || status === 'failed';
 
+/**
+ * A WooCommerce store products can be delivered to.
+ *
+ * The application password is never part of this - the server reports only that
+ * one is stored, plus its last 4 characters, the same as the OpenAI key.
+ */
+export interface WpSite {
+  id: number;
+  /** Display name, shown in the deliver dropdown. Defaults to the hostname. */
+  name: string;
+  /** Store root, no trailing slash, e.g. "https://shop.example.com". */
+  siteUrl: string;
+  /** The WordPress account publishing runs as. Not a secret, so sent in full. */
+  username: string;
+  appPasswordSet: boolean;
+  /** Last 4 characters of the stored application password. Empty when unset. */
+  appPasswordHint: string;
+  /**
+   * Whether the payload's `acf` object - the NAS banner and the video shortcode -
+   * goes to this store. Off for a store whose theme has no such fields, which
+   * would ignore them anyway.
+   */
+  sendAcf: boolean;
+  /** Preselected for a product that has never been delivered. At most one. */
+  isDefault: boolean;
+  /** A disabled store stays configured but is not offered as a destination. */
+  isEnabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** True when the store has everything it needs to be published to. */
+export const isSiteDeliverable = (site: WpSite): boolean =>
+  site.isEnabled && Boolean(site.siteUrl) && Boolean(site.username) && site.appPasswordSet;
+
 /** What this system knows about the product's counterpart in the store. */
 export interface ProductDelivery {
   /** The idempotency key the store dedupes on: "pms-<product id>". */
   externalId: string;
+  /**
+   * Which store this delivery went to. There is one delivery row per product,
+   * so this is the last store it was sent to - and null once that store has
+   * been deleted, or on a row that predates stores having ids.
+   */
+  siteId: number | null;
+  /** The store's name as it is now, for display. Null when the store is gone. */
+  siteName: string | null;
   status: DeliveryStatus | string;
   /** The store's ids, unrelated to anything here. Null until it accepts the post. */
   remoteJobId: number | null;
@@ -331,6 +374,8 @@ export interface Job {
   productId: number;
   /** One of the JOB_* values above, or an older string from a historic row. */
   type: string;
+  /** Which store a delivery job is for. Null on every other job type. */
+  siteId: number | null;
   status: JobStatus;
   /** Which stage is running now. Null before the first stage / after finishing. */
   stage: JobStage | null;

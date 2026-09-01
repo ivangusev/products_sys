@@ -4,7 +4,7 @@ import { ProductWorkspace } from './components/ProductWorkspace';
 import { MultiFileUploadModal } from './components/MultiFileUploadModal';
 import { DeleteProductConfirmModal } from './components/DeleteProductConfirmModal';
 import { SettingsModal, AppSettings, SettingsUpdate } from './components/SettingsModal';
-import { Product, ProductSummary, Job, JobEvent, JobRun } from './types';
+import { Product, ProductSummary, Job, JobEvent, JobRun, WpSite } from './types';
 // How an incoming update is folded into what is already on screen - the rules
 // that decide whether a REST response or a job event is the newer truth. See
 // productState.ts; they are separated out because they are unit-testable and
@@ -180,11 +180,12 @@ export default function App() {
     imageDeliveryMode: '',
     openAiKeySet: false,
     openAiKeyHint: '',
-    wpSiteUrl: '',
-    wpUsername: '',
-    wpAppPasswordSet: false,
-    wpAppPasswordHint: '',
   });
+
+  // The configured WooCommerce stores. Owned here rather than inside the
+  // settings modal because the deliver button needs the same list, and the two
+  // must not disagree about which store is the default.
+  const [wpSites, setWpSites] = useState<WpSite[]>([]);
 
   // Modal Visibility States
   // ImageImproveModal is mounted inside ProductWorkspace itself, not here - it
@@ -211,6 +212,7 @@ export default function App() {
   useEffect(() => {
     fetchProducts();
     fetchSettings();
+    fetchWpSites();
   }, []);
 
   // Back/forward: the browser has already changed the URL by the time this
@@ -345,6 +347,18 @@ export default function App() {
       }
     } catch (err) {
       console.error('Failed to fetch settings', err);
+    }
+  };
+
+  const fetchWpSites = async () => {
+    try {
+      const res = await fetch('/api/wp-sites');
+      const data = await res.json();
+      if (data.success && Array.isArray(data.sites)) {
+        setWpSites(data.sites);
+      }
+    } catch (err) {
+      console.error('Failed to fetch WooCommerce stores', err);
     }
   };
 
@@ -544,6 +558,7 @@ export default function App() {
             setUploadModalState({ isOpen: true, mode: 'add_to_product' })
           }
           onRequestDeleteProduct={handleRequestDeleteProduct}
+          sites={wpSites}
         />
 
       </div>
@@ -570,6 +585,8 @@ export default function App() {
         onClose={() => setIsSettingsModalOpen(false)}
         settings={appSettings}
         onSave={handleSaveSettings}
+        sites={wpSites}
+        onSitesChange={setWpSites}
       />
 
     </div>

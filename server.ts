@@ -27,9 +27,18 @@ import {
   getOpenAiKey,
   getImageModel,
 } from "./db/settings.js";
+import {
+  listSites,
+  getSite,
+  createSite,
+  updateSite,
+  deleteSite,
+  getDefaultSiteId,
+  getSiteAuth,
+} from "./db/wpSites.js";
 import { listActiveJobs, getActiveJobForProduct } from "./db/jobs.js";
 import { JOB_TYPE_BY_RUN, isJobRun, JOB_DELIVER } from "./src/types.js";
-import { deliverableImages } from "./server/jobs/delivery.js";
+import { deliverableImages, testStoreConnection } from "./server/jobs/delivery.js";
 import {
   configureRunner,
   initRunner,
@@ -542,16 +551,26 @@ async function startServer() {
     }
   });
 
-  // 7b. Deliver to the store. Queued through the same runner as an enrichment
+  // 7b. Deliver to a store. Queued through the same runner as an enrichment
   // run, which is what stops a delivery starting while the pipeline is still
   // changing the images it would send.
   //
   // The credentials and the payload are validated inside the job rather than
   // here: a delivery that fails has to leave a record either way, and doing the
   // checks in one place means the request and the job cannot disagree.
+  //
+  // `siteId` names the destination store. It is optional so that a client with
+  // nothing selected still delivers somewhere sensible - the default store -
+  // rather than erroring, but it is resolved to a concrete id here so the job
+  // row records where it was actually sent.
   app.post("/api/products/:id/deliver", async (req, res) => {
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ success: false, error: "Invalid product id" });
+
+    const { siteId } = req.body ?? {};
+    if (siteId !== undefined && siteId !== null && !Number.isFinite(Number(siteId))) {
+      return res.status(400).json({ success: false, error: "siteId must be a number" });
+    }
 
     try {
       const product = await getProduct(id);
@@ -567,7 +586,29 @@ async function startServer() {
         });
       }
 
-      const job = await enqueueJob(id, JOB_DELIVER);
+      // Checked before anything is queued: picking a store that has since been
+      // deleted or disabled is a mistake the user can fix right now, and it must
+      // not cost them a failed delivery row to find out.
+      const target = siteId == null ? await getDefaultSiteId() : Number(siteId);
+      if (target == null) {
+        return res.status(400).json({
+          success: false,
+          error:
+            "No WooCommerce store is configured. Add one under System Settings > WooCommerce.",
+        });
+      }
+      const site = await getSite(target);
+      if (!site) {
+        return res.status(404).json({ success: false, error: "That store no longer exists." });
+      }
+      if (!site.isEnabled) {
+        return res.status(400).json({
+          success: false,
+          error: `${site.name} is disabled. Enable it under System Settings > WooCommerce.`,
+        });
+      }
+
+      const job = await enqueueJob(id, JOB_DELIVER, target);
       res.json({ success: true, job, product: await getProduct(id) });
     } catch (err: any) {
       if (err instanceof JobConflictError) {
@@ -666,17 +707,10 @@ async function startServer() {
     }
   });
 
-  // Omit openAiKey / wpAppPassword to leave the stored secret untouched; send
-  // null or "" to clear it.
+  // Omit openAiKey to leave the stored secret untouched; send null or "" to
+  // clear it.
   app.put("/api/settings", async (req, res) => {
-    const {
-      openAiKey,
-      openAiModel,
-      imageDeliveryMode,
-      wpSiteUrl,
-      wpUsername,
-      wpAppPassword,
-    } = req.body ?? {};
+    const { openAiKey, openAiModel, imageDeliveryMode } = req.body ?? {};
 
     if (openAiKey !== undefined && openAiKey !== null && typeof openAiKey !== "string") {
       return res.status(400).json({ success: false, error: "openAiKey must be a string or null" });
@@ -689,53 +723,186 @@ async function startServer() {
         .status(400)
         .json({ success: false, error: "imageDeliveryMode must be a string" });
     }
-    if (wpSiteUrl !== undefined && typeof wpSiteUrl !== "string") {
-      return res.status(400).json({ success: false, error: "wpSiteUrl must be a string" });
-    }
-    // Checked here rather than left to the first publish attempt: a typo saved
-    // now would otherwise surface much later as an opaque fetch failure.
-    if (typeof wpSiteUrl === "string" && wpSiteUrl.trim() !== "") {
-      let parsed: URL;
-      try {
-        parsed = new URL(wpSiteUrl.trim());
-      } catch {
-        return res.status(400).json({
-          success: false,
-          error: "wpSiteUrl must be a full URL, e.g. https://shop.example.com",
-        });
-      }
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        return res
-          .status(400)
-          .json({ success: false, error: "wpSiteUrl must be http or https" });
-      }
-    }
-    if (wpUsername !== undefined && typeof wpUsername !== "string") {
-      return res.status(400).json({ success: false, error: "wpUsername must be a string" });
-    }
-    if (
-      wpAppPassword !== undefined &&
-      wpAppPassword !== null &&
-      typeof wpAppPassword !== "string"
-    ) {
-      return res
-        .status(400)
-        .json({ success: false, error: "wpAppPassword must be a string or null" });
-    }
 
     try {
-      const settings = await updateSettings({
-        openAiKey,
-        openAiModel,
-        imageDeliveryMode,
-        wpSiteUrl,
-        wpUsername,
-        wpAppPassword,
-      });
+      const settings = await updateSettings({ openAiKey, openAiModel, imageDeliveryMode });
       res.json({ success: true, settings });
     } catch (err: any) {
       console.error("Failed to save settings:", err);
       res.status(500).json({ success: false, error: "Failed to save settings" });
+    }
+  });
+
+  // 8b. WooCommerce stores. Application passwords are write-only in exactly the
+  // way the OpenAI key is: a store never carries its password back to the
+  // browser, only whether one is stored plus its last 4 characters.
+
+  /** Shared by create and update - the store's own address must be usable. */
+  const validateSiteUrl = (value: unknown): string | null => {
+    if (typeof value !== "string") return "siteUrl must be a string";
+    if (value.trim() === "") return "siteUrl is required";
+    let parsed: URL;
+    try {
+      parsed = new URL(value.trim());
+    } catch {
+      return "siteUrl must be a full URL, e.g. https://shop.example.com";
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "siteUrl must be http or https";
+    }
+    return null;
+  };
+
+  app.get("/api/wp-sites", async (_req, res) => {
+    try {
+      res.json({ success: true, sites: await listSites() });
+    } catch (err: any) {
+      console.error("Failed to load stores:", err);
+      res.status(500).json({ success: false, error: "Failed to load stores" });
+    }
+  });
+
+  app.post("/api/wp-sites", async (req, res) => {
+    const { name, siteUrl, username, appPassword, sendAcf, isDefault, isEnabled } =
+      req.body ?? {};
+
+    const urlError = validateSiteUrl(siteUrl);
+    if (urlError) return res.status(400).json({ success: false, error: urlError });
+    if (name !== undefined && typeof name !== "string") {
+      return res.status(400).json({ success: false, error: "name must be a string" });
+    }
+    if (username !== undefined && typeof username !== "string") {
+      return res.status(400).json({ success: false, error: "username must be a string" });
+    }
+    if (appPassword !== undefined && appPassword !== null && typeof appPassword !== "string") {
+      return res
+        .status(400)
+        .json({ success: false, error: "appPassword must be a string or null" });
+    }
+
+    try {
+      const site = await createSite({
+        name,
+        siteUrl,
+        username,
+        appPassword,
+        sendAcf,
+        isDefault,
+        isEnabled,
+      });
+      res.json({ success: true, site, sites: await listSites() });
+    } catch (err: any) {
+      console.error("Failed to create store:", err);
+      res.status(500).json({ success: false, error: "Failed to create store" });
+    }
+  });
+
+  app.put("/api/wp-sites/:id", async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: "Invalid store id" });
+
+    const { name, siteUrl, username, appPassword, sendAcf, isDefault, isEnabled } =
+      req.body ?? {};
+
+    // Only validated when it is actually being changed - this is a partial
+    // update, and an absent URL means "keep the one you have".
+    if (siteUrl !== undefined) {
+      const urlError = validateSiteUrl(siteUrl);
+      if (urlError) return res.status(400).json({ success: false, error: urlError });
+    }
+    if (name !== undefined && typeof name !== "string") {
+      return res.status(400).json({ success: false, error: "name must be a string" });
+    }
+    if (username !== undefined && typeof username !== "string") {
+      return res.status(400).json({ success: false, error: "username must be a string" });
+    }
+    if (appPassword !== undefined && appPassword !== null && typeof appPassword !== "string") {
+      return res
+        .status(400)
+        .json({ success: false, error: "appPassword must be a string or null" });
+    }
+
+    try {
+      const site = await updateSite(id, {
+        name,
+        siteUrl,
+        username,
+        appPassword,
+        sendAcf,
+        isDefault,
+        isEnabled,
+      });
+      if (!site) return res.status(404).json({ success: false, error: "Store not found" });
+      res.json({ success: true, site, sites: await listSites() });
+    } catch (err: any) {
+      console.error("Failed to save store:", err);
+      res.status(500).json({ success: false, error: "Failed to save store" });
+    }
+  });
+
+  // Deletes the store, not the deliveries that went to it: those rows keep their
+  // history and simply lose the store's name (the FK is ON DELETE SET NULL).
+  // Nothing at the store itself is touched.
+  app.delete("/api/wp-sites/:id", async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: "Invalid store id" });
+
+    try {
+      const deleted = await deleteSite(id);
+      if (!deleted) return res.status(404).json({ success: false, error: "Store not found" });
+      res.json({ success: true, sites: await listSites() });
+    } catch (err: any) {
+      console.error("Failed to delete store:", err);
+      res.status(500).json({ success: false, error: "Failed to delete store" });
+    }
+  });
+
+  // Read-only probe of one store: is it reachable, does it have the ingest
+  // plugin, and does WordPress accept the stored credentials. Nothing is created
+  // there, so this is safe to press at any time.
+  app.post("/api/wp-sites/:id/test", async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: "Invalid store id" });
+
+    try {
+      const site = await getSite(id);
+      if (!site) return res.status(404).json({ success: false, error: "Store not found" });
+
+      const auth = await getSiteAuth(id);
+      if (!auth) {
+        return res.json({
+          success: true,
+          test: {
+            ok: false,
+            message:
+              "This store is missing its username or application password, so there is " +
+              "nothing to test with yet.",
+            pluginMissing: false,
+          },
+        });
+      }
+
+      // A store that never answers must not hold the request open indefinitely.
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try {
+        const test = await testStoreConnection(auth, controller.signal);
+        res.json({ success: true, test });
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (err: any) {
+      const timedOut = err?.name === "AbortError";
+      res.json({
+        success: true,
+        test: {
+          ok: false,
+          message: timedOut
+            ? "The store did not answer within 15 seconds."
+            : `The test could not be run: ${err?.message ?? err}`,
+          pluginMissing: false,
+        },
+      });
     }
   });
 

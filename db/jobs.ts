@@ -8,6 +8,7 @@ interface JobRow {
   id: number;
   product_id: number;
   type: string;
+  site_id: number | string | null;
   status: JobStatus;
   stage: JobStage | null;
   stage_index: number;
@@ -28,6 +29,7 @@ export const mapJob = (row: JobRow): Job => ({
   id: row.id,
   productId: row.product_id,
   type: row.type,
+  siteId: row.site_id == null ? null : Number(row.site_id),
   status: row.status,
   stage: row.stage,
   stageIndex: Number(row.stage_index),
@@ -41,7 +43,7 @@ export const mapJob = (row: JobRow): Job => ({
   updatedAt: toIso(row.updated_at),
 });
 
-const SELECT_COLS = `id, product_id, type, status, stage, stage_index, stage_total,
+const SELECT_COLS = `id, product_id, type, site_id, status, stage, stage_index, stage_total,
                      cancel_requested, result, error,
                      started_at, finished_at, created_at, updated_at`;
 
@@ -103,10 +105,14 @@ export async function listActiveJobs(): Promise<Job[]> {
   return (rows as JobRow[]).map(mapJob);
 }
 
-export async function insertJob(productId: number, type: string): Promise<Job> {
+export async function insertJob(
+  productId: number,
+  type: string,
+  siteId: number | null = null
+): Promise<Job> {
   const [result] = await pool.query<any>(
-    "INSERT INTO jobs (product_id, type) VALUES (?, ?)",
-    [productId, type]
+    "INSERT INTO jobs (product_id, type, site_id) VALUES (?, ?, ?)",
+    [productId, type, siteId]
   );
   const job = await getJob(result.insertId as number);
   if (!job) throw new Error("Job disappeared immediately after insert");

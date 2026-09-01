@@ -24,8 +24,8 @@ import {
   getOpenAiModel,
   getImageModel,
   getImageDeliveryMode,
-  getWordPressAuth,
 } from "../../db/settings.js";
+import { getSiteAuth } from "../../db/wpSites.js";
 import { OpenAiError } from "./openai.js";
 import { ImageError } from "./images.js";
 import {
@@ -97,14 +97,16 @@ export class JobConflictError extends Error {}
  */
 export async function enqueueJob(
   productId: number,
-  type: string = JOB_ENRICH_PRODUCT
+  type: string = JOB_ENRICH_PRODUCT,
+  /** The destination store, for a delivery. Ignored by every other job type. */
+  siteId: number | null = null
 ): Promise<Job> {
   const existing = await getActiveJobForProduct(productId);
   if (existing) {
     throw new JobConflictError("A job is already running for this product");
   }
 
-  const job = await insertJob(productId, type);
+  const job = await insertJob(productId, type, type === JOB_DELIVER ? siteId : null);
   await publish(job);
   void pump();
   return job;
@@ -277,16 +279,26 @@ async function executeDelivery(job: Job, signal: AbortSignal): Promise<void> {
   const productId = job.productId;
 
   // Written before anything is attempted, so a failure in the very first step
-  // still leaves the workspace something to show.
-  await beginDelivery(productId, externalIdFor(productId));
+  // still leaves the workspace something to show. The store goes in with it:
+  // there is one delivery row per product, and it has to say where this attempt
+  // is going even if the attempt never gets off the ground.
+  await beginDelivery(productId, externalIdFor(productId), job.siteId);
   await publishProduct(job);
 
   try {
-    const auth = await getWordPressAuth();
+    if (job.siteId == null) {
+      throw new DeliveryError(
+        "No store was chosen for this delivery. Add one under System Settings > " +
+          "WooCommerce, then deliver again.",
+        "no_site"
+      );
+    }
+
+    const auth = await getSiteAuth(job.siteId);
     if (!auth) {
       throw new DeliveryError(
-        "The store is not configured. Add the WordPress site URL, username and " +
-          "application password in System Settings.",
+        "That store is not fully configured. Check its site URL, username and " +
+          "application password under System Settings > WooCommerce.",
         "not_configured"
       );
     }
@@ -294,7 +306,7 @@ async function executeDelivery(job: Job, signal: AbortSignal): Promise<void> {
     const product = await getProduct(productId);
     if (!product) throw new DeliveryError("Product no longer exists", "no_product");
 
-    const payload = buildPayload(product);
+    const payload = buildPayload(product, { includeAcf: auth.sendAcf });
 
     // Loud on purpose. The delivery is real and the store will accept it, but
     // the pictures in it are not this product's, and that must not be something
@@ -337,6 +349,8 @@ async function executeDelivery(job: Job, signal: AbortSignal): Promise<void> {
     }
 
     const notes = [
+      !auth.sendAcf &&
+        "custom fields are turned off for this store, so the banner and video were not sent",
       usingPlaceholderMedia() &&
         "APP_URL is not set, so placeholder test media was sent instead of this product's images",
       created.alreadyExisted && "the store already had this product, so its original job was reused",
@@ -346,7 +360,7 @@ async function executeDelivery(job: Job, signal: AbortSignal): Promise<void> {
     ].filter(Boolean) as string[];
 
     await settle(job.id, "succeeded", {
-      result: `Delivered as draft${final.productId ? ` #${final.productId}` : ""}`,
+      result: `Delivered to ${auth.name} as draft${final.productId ? ` #${final.productId}` : ""}`,
       error: notes.length > 0 ? notes.join(" · ") : null,
     });
   } catch (err: any) {

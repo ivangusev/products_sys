@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import { 
   Sparkles, 
@@ -34,7 +34,8 @@ import {
   RotateCw,
   X,
   ArrowUp,
-  Film
+  Film,
+  ChevronDown
 } from 'lucide-react';
 import {
   Product,
@@ -53,6 +54,8 @@ import {
   JOB_DELIVER,
   DeliveryStatus,
   DELIVERY_STATUS_LABELS,
+  WpSite,
+  isSiteDeliverable,
   isDeliveryFinished,
 } from '../types';
 import { deriveFeaturedImage } from '../lib/featuredImage';
@@ -82,6 +85,10 @@ interface ProductWorkspaceProps {
   onStopJob: (jobId: number) => Promise<string | null>;
   onOpenUploadModal?: () => void;
   onRequestDeleteProduct?: (product: Product) => void;
+  /** Every configured store. Managed in System Settings > WooCommerce.
+   *  Optional with an empty default: the store list arrives from its own fetch,
+   *  so a render before it lands must show "no store ready", not crash. */
+  sites?: WpSite[];
 }
 
 // DEFERRED: everything the database does not store yet is disabled rather than
@@ -99,6 +106,7 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   onStopJob,
   onOpenUploadModal,
   onRequestDeleteProduct,
+  sites = [],
 }) => {
   const [activeTab, setActiveTab] = useState<'images' | 'specs' | 'woocommerce'>('images');
   const [imageFilter, setImageFilter] =
@@ -273,6 +281,39 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     }
   };
 
+  // Which store this product would be delivered to.
+  //
+  // The user's pick for this product wins; otherwise the store it last went to,
+  // which is the one a "Deliver Again" almost always means; otherwise the
+  // default. Only stores that could actually accept a delivery are offered - a
+  // disabled one, or one with no password, would fail at the first call.
+  const deliverableSites = useMemo(() => sites.filter(isSiteDeliverable), [sites]);
+
+  const [pickedSiteId, setPickedSiteId] = useState<number | null>(null);
+  const [isSitePickerOpen, setIsSitePickerOpen] = useState(false);
+
+  // A pick belongs to the product it was made on, not to the workspace.
+  //
+  // Optional chaining throughout this block: these hooks run on every render,
+  // including the ones where nothing is selected and `product` is null - the
+  // early return for that case is further down, and hooks cannot sit behind it.
+  useEffect(() => {
+    setPickedSiteId(null);
+    setIsSitePickerOpen(false);
+  }, [product?.id]);
+
+  const targetSite = useMemo(() => {
+    const byId = (id: number | null | undefined) =>
+      id == null ? undefined : deliverableSites.find((s) => s.id === id);
+    return (
+      byId(pickedSiteId) ??
+      byId(product?.delivery?.siteId) ??
+      deliverableSites.find((s) => s.isDefault) ??
+      deliverableSites[0] ??
+      null
+    );
+  }, [deliverableSites, pickedSiteId, product?.delivery?.siteId]);
+
   // A delivery is a job like any other, so it blocks - and is blocked by - a
   // pipeline run. Read off the job rather than kept in state, so it stays true
   // across a reload and in a second tab watching the same product.
@@ -288,11 +329,16 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
   // background job; this only starts it, and progress arrives over SSE like any
   // other job's does.
   const handleDeliverToWoo = async () => {
-    if (isStartingDelivery || isRunBlocked) return;
+    if (!product || isStartingDelivery || isRunBlocked || !targetSite) return;
     setIsStartingDelivery(true);
     setDeliveryError(null);
+    setIsSitePickerOpen(false);
     try {
-      const res = await fetch(`/api/products/${product.id}/deliver`, { method: 'POST' });
+      const res = await fetch(`/api/products/${product.id}/deliver`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ siteId: targetSite.id }),
+      });
       const data = await res.json();
       if (!data.success) {
         setDeliveryError(data.error || 'Could not start the delivery.');
@@ -1854,30 +1900,127 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                   </h3>
                 </div>
 
-                <button
-                  onClick={handleDeliverToWoo}
-                  disabled={isDelivering || isRunBlocked || finalSetImages.length === 0}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-all shadow-md shrink-0 disabled:opacity-50"
-                  title={
-                    finalSetImages.length === 0
-                      ? 'Star at least one image into the final set first'
-                      : isRunBlocked && !isDelivering
-                        ? 'Wait for the current run to finish'
-                        : 'Send this product and its final set to the store'
-                  }
-                >
-                  {isDelivering ? (
+                {/* Split button: the left half delivers to the store named on
+                    it, the caret picks a different one. The name is on the
+                    button itself because with several stores configured, "where
+                    did that just go?" must not be a question. */}
+                <div className="relative shrink-0">
+                  <div className="flex items-stretch">
+                    <button
+                      onClick={handleDeliverToWoo}
+                      disabled={
+                        isDelivering ||
+                        isRunBlocked ||
+                        finalSetImages.length === 0 ||
+                        !targetSite
+                      }
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 rounded-l-lg transition-all shadow-md disabled:opacity-50"
+                      title={
+                        !targetSite
+                          ? 'No store is ready - add or enable one in System Settings > WooCommerce'
+                          : finalSetImages.length === 0
+                            ? 'Star at least one image into the final set first'
+                            : isRunBlocked && !isDelivering
+                              ? 'Wait for the current run to finish'
+                              : `Send this product and its final set to ${targetSite.name}`
+                      }
+                    >
+                      {isDelivering ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          Delivering...
+                        </>
+                      ) : (
+                        <>
+                          <Send className="w-4 h-4" />
+                          {delivery?.status === 'done' &&
+                          delivery.siteId === (targetSite?.id ?? null)
+                            ? 'Deliver Again'
+                            : 'One-Click Deliver Product'}
+                          {targetSite && (
+                            <span className="text-indigo-200 font-semibold">
+                              → {targetSite.name}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      onClick={() => setIsSitePickerOpen((open) => !open)}
+                      disabled={isDelivering}
+                      aria-label="Choose a store"
+                      title="Choose which store to deliver to"
+                      className="px-2.5 py-2.5 text-white bg-indigo-600 hover:bg-indigo-500 rounded-r-lg border-l border-indigo-500/60 transition-all shadow-md disabled:opacity-50"
+                    >
+                      <ChevronDown
+                        className={`w-4 h-4 transition-transform ${
+                          isSitePickerOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {isSitePickerOpen && (
                     <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Delivering...
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-4 h-4" />
-                      {delivery?.status === 'done' ? 'Deliver Again' : 'One-Click Deliver Product'}
+                      {/* Catches the next click anywhere else, so the menu closes
+                          the way every other menu does. */}
+                      <div
+                        className="fixed inset-0 z-10"
+                        onClick={() => setIsSitePickerOpen(false)}
+                      />
+                      <div className="absolute right-0 top-full mt-1 z-20 w-72 max-h-72 overflow-y-auto bg-white rounded-xl border border-slate-200 shadow-xl py-1">
+                        {deliverableSites.length === 0 ? (
+                          <p className="px-3 py-3 text-[11px] text-slate-500">
+                            No store is ready to receive a delivery. Add one - or fill in
+                            its application password - under System Settings &rarr;
+                            WooCommerce.
+                          </p>
+                        ) : (
+                          deliverableSites.map((site) => (
+                            <button
+                              key={site.id}
+                              onClick={() => {
+                                setPickedSiteId(site.id);
+                                setIsSitePickerOpen(false);
+                              }}
+                              className={`w-full text-left px-3 py-2 flex items-start gap-2 hover:bg-slate-50 transition-colors ${
+                                targetSite?.id === site.id ? 'bg-indigo-50/60' : ''
+                              }`}
+                            >
+                              <Check
+                                className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                                  targetSite?.id === site.id
+                                    ? 'text-indigo-600'
+                                    : 'text-transparent'
+                                }`}
+                              />
+                              <span className="min-w-0">
+                                <span className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-xs font-semibold text-slate-900">
+                                    {site.name}
+                                  </span>
+                                  {site.isDefault && (
+                                    <span className="text-[10px] text-slate-400">default</span>
+                                  )}
+                                  {delivery?.status === 'done' &&
+                                    delivery.siteId === site.id && (
+                                      <span className="text-[10px] text-emerald-600 font-medium">
+                                        delivered
+                                      </span>
+                                    )}
+                                </span>
+                                <span className="block text-[11px] text-slate-400 font-mono truncate">
+                                  {site.siteUrl}
+                                </span>
+                              </span>
+                            </button>
+                          ))
+                        )}
+                      </div>
                     </>
                   )}
-                </button>
+                </div>
               </div>
 
               {/* Why the click did not take. Distinct from a delivery that ran
@@ -1898,6 +2041,9 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                       <Loader2 className="w-4 h-4 text-indigo-300 animate-spin shrink-0" />
                       <span>
                         {DELIVERY_STATUS_LABELS[delivery.status as DeliveryStatus] ?? delivery.status}
+                        {delivery.siteName && (
+                          <span className="text-indigo-300/70"> · {delivery.siteName}</span>
+                        )}
                         {delivery.remoteJobId != null && (
                           <span className="text-indigo-300/70"> · store job #{delivery.remoteJobId}</span>
                         )}
@@ -1913,7 +2059,8 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                             so a human reviews it before it goes live. Saying so
                             here stops people hunting the shop front for it. */}
                         <span>
-                          Delivered as a <strong>draft</strong>
+                          Delivered to <strong>{delivery.siteName ?? 'a store that has since been removed'}</strong>{' '}
+                          as a <strong>draft</strong>
                           {delivery.remoteProductId != null && <> · product #{delivery.remoteProductId}</>}
                           {delivery.mediaImported > 0 && <> · {delivery.mediaImported} images imported</>}
                         </span>
@@ -1935,6 +2082,9 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
                     <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-200 text-xs flex items-start gap-2">
                       <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                       <span>
+                        {delivery.siteName && (
+                          <span className="text-red-300/80">{delivery.siteName}: </span>
+                        )}
                         {delivery.errorMessage || 'The delivery failed.'}
                         {delivery.errorCode && (
                           <span className="text-red-300/70 font-mono"> ({delivery.errorCode})</span>
@@ -2037,13 +2187,27 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
             {/* The two custom fields that ride alongside the gallery. Shown
                 because they are easy to forget: neither has to be in the final
-                set, so nothing else on this page reveals that they are going. */}
+                set, so nothing else on this page reveals that they are going.
+                They are also the first thing to become wrong when the chosen
+                store does not take custom fields, hence the heading below. */}
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
               <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                Also sent
+                {targetSite && !targetSite.sendAcf ? 'Not sent to this store' : 'Also sent'}
               </h4>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {targetSite && !targetSite.sendAcf && (
+                <p className="text-[11px] text-slate-500">
+                  Custom fields are turned off for {targetSite.name}, so the banner and the
+                  video below stay behind - it receives the name and the gallery only.
+                  Change that under System Settings &rarr; WooCommerce.
+                </p>
+              )}
+
+              <div
+                className={`grid grid-cols-1 sm:grid-cols-2 gap-3 ${
+                  targetSite && !targetSite.sendAcf ? 'opacity-50' : ''
+                }`}
+              >
                 <div className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50">
                   {bannerImage ? (
                     <img

@@ -6,6 +6,9 @@ import { ProductDelivery } from "../src/types.js";
 
 interface DeliveryRow {
   product_id: number;
+  site_id: number | string | null;
+  /** Joined from wp_sites, so a renamed store reads correctly here too. */
+  site_name: string | null;
   external_id: string;
   remote_job_id: number | string | null;
   remote_product_id: number | string | null;
@@ -46,6 +49,8 @@ const parseMediaFailed = (value: unknown): string[] => {
 
 const mapDelivery = (row: DeliveryRow): ProductDelivery => ({
   externalId: row.external_id,
+  siteId: toNumberOrNull(row.site_id),
+  siteName: row.site_name,
   status: row.status,
   remoteJobId: toNumberOrNull(row.remote_job_id),
   remoteProductId: toNumberOrNull(row.remote_product_id),
@@ -59,13 +64,19 @@ const mapDelivery = (row: DeliveryRow): ProductDelivery => ({
   updatedAt: toIso(row.updated_at),
 });
 
-const SELECT_COLS = `product_id, external_id, remote_job_id, remote_product_id, status,
-                     edit_url, error_code, error_message, media_imported, media_failed,
-                     delivered_at, created_at, updated_at`;
+const SELECT_COLS = `d.product_id, d.site_id, s.name AS site_name, d.external_id,
+                     d.remote_job_id, d.remote_product_id, d.status,
+                     d.edit_url, d.error_code, d.error_message, d.media_imported,
+                     d.media_failed, d.delivered_at, d.created_at, d.updated_at`;
+
+// LEFT JOIN, not INNER: a delivery outlives the store it went to (the column is
+// ON DELETE SET NULL), and losing the whole row would be worse than losing the
+// name of a store that no longer exists.
+const FROM_DELIVERY = `FROM product_deliveries d LEFT JOIN wp_sites s ON s.id = d.site_id`;
 
 export async function getDelivery(productId: number): Promise<ProductDelivery | null> {
   const [rows] = await pool.query<any[]>(
-    `SELECT ${SELECT_COLS} FROM product_deliveries WHERE product_id = ?`,
+    `SELECT ${SELECT_COLS} ${FROM_DELIVERY} WHERE d.product_id = ?`,
     [productId]
   );
   return rows.length > 0 ? mapDelivery(rows[0] as DeliveryRow) : null;
@@ -81,12 +92,14 @@ export async function getDelivery(productId: number): Promise<ProductDelivery | 
  */
 export async function beginDelivery(
   productId: number,
-  externalId: string
+  externalId: string,
+  siteId: number | null
 ): Promise<void> {
   await pool.query(
-    `INSERT INTO product_deliveries (product_id, external_id, status)
-          VALUES (?, ?, 'sending')
+    `INSERT INTO product_deliveries (product_id, site_id, external_id, status)
+          VALUES (?, ?, ?, 'sending')
      ON DUPLICATE KEY UPDATE
+          site_id = VALUES(site_id),
           external_id = VALUES(external_id),
           status = 'sending',
           remote_job_id = NULL,
@@ -97,7 +110,7 @@ export async function beginDelivery(
           media_imported = 0,
           media_failed = NULL,
           delivered_at = NULL`,
-    [productId, externalId]
+    [productId, siteId, externalId]
   );
 }
 

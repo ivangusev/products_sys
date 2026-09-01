@@ -134,6 +134,14 @@ export function videoShortcode(productId: number, video: ProductImage): string {
   return `[video${size} mp4="${url}"][/video]`;
 }
 
+export interface PayloadOptions {
+  /**
+   * Whether to include the `acf` object. False for a store that has no such
+   * custom fields defined - see the store's own setting.
+   */
+  includeAcf?: boolean;
+}
+
 /**
  * Builds the create payload, or throws with a message naming what is missing.
  *
@@ -141,7 +149,10 @@ export function videoShortcode(productId: number, video: ProductImage): string {
  * failure legible: "this product has no Hebrew name" is actionable in a way that
  * a 400 from someone else's API is not.
  */
-export function buildPayload(product: Product): DeliveryPayload {
+export function buildPayload(
+  product: Product,
+  opts: PayloadOptions = {}
+): DeliveryPayload {
   const name = deliveryName(product);
   if (!name) {
     throw new DeliveryError(
@@ -162,11 +173,16 @@ export function buildPayload(product: Product): DeliveryPayload {
 
   const acf: Record<string, string> = {};
 
-  const banner = bannerImage(product);
-  if (banner) acf.banner_image = deliveryFileUrl(product.id, banner.filename, "banner");
+  // Skipped wholesale when the store does not take custom fields. The banner and
+  // the video only exist in the payload as ACF values, so there is nowhere else
+  // for them to go - the store gets the gallery and the name alone.
+  if (opts.includeAcf !== false) {
+    const banner = bannerImage(product);
+    if (banner) acf.banner_image = deliveryFileUrl(product.id, banner.filename, "banner");
 
-  const video = primaryVideo(product);
-  if (video) acf.description_under_images = videoShortcode(product.id, video);
+    const video = primaryVideo(product);
+    if (video) acf.description_under_images = videoShortcode(product.id, video);
+  }
 
   const payload: DeliveryPayload = {
     external_id: externalIdFor(product.id),
@@ -226,6 +242,102 @@ async function toError(res: Response, fallback: string): Promise<DeliveryError> 
   }
 
   return new DeliveryError(message, code, res.status === 503 || res.status >= 500);
+}
+
+export interface ConnectionTest {
+  ok: boolean;
+  message: string;
+  /** True when the store answered but the ingest plugin was not in its index. */
+  pluginMissing: boolean;
+}
+
+/**
+ * Checks a store's address and credentials without publishing anything.
+ *
+ * Two questions, because they fail for different reasons and the fix differs:
+ * whether the ingest plugin is installed (the tdfai namespace appears in the
+ * REST index, which needs no auth), and whether the application password is
+ * accepted (/users/me under context=edit, which any authenticated account can
+ * read about itself).
+ *
+ * Read-only throughout - nothing here creates or changes anything at the store.
+ */
+export async function testStoreConnection(
+  auth: StoreAuth,
+  signal?: AbortSignal
+): Promise<ConnectionTest> {
+  const root = auth.siteUrl.replace(/\/+$/, "");
+
+  let index: any;
+  try {
+    const res = await fetch(`${root}/wp-json/`, { signal });
+    if (!res.ok) {
+      return {
+        ok: false,
+        message: `The store answered ${res.status} at /wp-json/. Check the URL and that the REST API is enabled.`,
+        pluginMissing: false,
+      };
+    }
+    index = await res.json();
+  } catch (err: any) {
+    return {
+      ok: false,
+      message: `Could not reach ${root}: ${err?.message ?? err}`,
+      pluginMissing: false,
+    };
+  }
+
+  const namespaces: string[] = Array.isArray(index?.namespaces)
+    ? index.namespaces.map(String)
+    : [];
+  const pluginMissing = !namespaces.includes("tdfai/v1");
+
+  let me: any;
+  try {
+    const res = await fetch(`${root}/wp-json/wp/v2/users/me?context=edit`, {
+      headers: { Authorization: authHeader(auth) },
+      signal,
+    });
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        message:
+          `The store rejected the credentials (${res.status}). Check the username and ` +
+          "generate a fresh application password if in doubt.",
+        pluginMissing,
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        message: `The store answered ${res.status} when checking the account.`,
+        pluginMissing,
+      };
+    }
+    me = await res.json();
+  } catch (err: any) {
+    return {
+      ok: false,
+      message: `Could not check the account: ${err?.message ?? err}`,
+      pluginMissing,
+    };
+  }
+
+  const who = typeof me?.name === "string" && me.name ? me.name : auth.username;
+
+  // A working login into a store with no ingest plugin is not a pass: the
+  // delivery would get as far as a 404 on the very first call.
+  if (pluginMissing) {
+    return {
+      ok: false,
+      message:
+        `Signed in as ${who}, but this store has no tdfai/v1 endpoints - the ingest ` +
+        "plugin is not installed or not active there.",
+      pluginMissing: true,
+    };
+  }
+
+  return { ok: true, message: `Connected as ${who}. Ingest endpoints found.`, pluginMissing: false };
 }
 
 export interface CreateResult {
