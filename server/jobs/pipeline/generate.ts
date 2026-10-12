@@ -166,6 +166,40 @@ export function planRemaining(plan: ImageKind[], existing: ImageKind[]): Planned
   return out;
 }
 
+/**
+ * The Hebrew alt for a generated image, written from the brief it was drawn to:
+ * the product name plus what that kind of image shows, using the same copy the
+ * prompt handed the image model where there is any.
+ *
+ * Null without a Hebrew name - only the colour grid is made then, and an alt in
+ * any other language is worse than none on a Hebrew store.
+ */
+export function generatedAltHe(
+  kind: ImageKind,
+  nameHe: string,
+  research: ResearchResult
+): string | null {
+  const name = nameHe.trim();
+  if (!name) return null;
+
+  const withDetail = (detail: string) => (detail ? `${name} - ${detail}` : name);
+
+  switch (kind) {
+    case "nasbanner":
+      return withDetail(research.headlineHe);
+    case "feature":
+      return withDetail(research.keyFeaturesHe.join(", "));
+    case "product_use":
+      return `${name} בשימוש`;
+    case "lifestyle":
+      return `${name} בסביבת השימוש שלו`;
+    case "color":
+      return `${name} - מגוון צבעים`;
+    default:
+      return name;
+  }
+}
+
 /** What a previous run already generated, so a re-run tops up rather than repeats. */
 export const existingGeneratedKinds = (product: Product): ImageKind[] =>
   product.images
@@ -367,10 +401,7 @@ async function produceImages(
           // Carries Hebrew copy -> banner; a plain scene -> lifestyle; the
           // colour grid -> color grid.
           tags: [tagForGeneratedKind(kind)],
-          // Null rather than "": the colour grid can now be made for a product
-          // that never got a Hebrew name, and an empty alt attribute is worse
-          // than none at all.
-          altHe: product.titleHe || null,
+          altHe: generatedAltHe(kind, context.productNameHe, research),
           width: result.width,
           height: result.height,
           promptUsed: prompt,

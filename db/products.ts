@@ -607,6 +607,22 @@ export async function addImage(
   return result.insertId as number;
 }
 
+/**
+ * Sets the Hebrew alt on a supplier photo and on every enhanced version made
+ * from it, so a re-run of research reaches images enhanced before it.
+ */
+export async function setSupplierImageAlt(
+  productId: number,
+  imageId: number,
+  altHe: string
+): Promise<void> {
+  await pool.query(
+    `UPDATE product_images SET alt_he = ?
+      WHERE product_id = ? AND (id = ? OR (derived_from_id = ? AND source = 'gpt_enhanced'))`,
+    [altHe.slice(0, 255), productId, imageId, imageId]
+  );
+}
+
 export async function getImage(
   productId: number,
   imageId: number

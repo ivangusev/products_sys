@@ -1,5 +1,9 @@
 import { researchProduct } from "../openai.js";
-import { setProductNames, addProductTokens } from "../../../db/products.js";
+import {
+  setProductNames,
+  addProductTokens,
+  setSupplierImageAlt,
+} from "../../../db/products.js";
 import { PipelineContext, PipelineState, supplierImageUrl } from "./context.js";
 
 // Stage 1 - identify the product and locate it online.
@@ -59,6 +63,13 @@ export async function runResearch(
     keyFeaturesHe: research.keyFeaturesHe,
     headlineHe: research.headlineHe,
   });
+
+  // Written before research is reported ready, so an enhanced photo saved after
+  // this point picks up the alt of the photo it came from.
+  for (const [index, image] of supplierImages.entries()) {
+    const alt = research.imageAltsHe[index];
+    if (alt) await setSupplierImageAlt(ctx.productId, image.id, alt);
+  }
 
   if (!research.productNameHe) {
     ctx.note("The model returned no Hebrew name");
@@ -120,6 +131,8 @@ export async function runResearchIfMissing(
     headlineHe: stored.headlineHe ?? "",
     bestImageIndex: stored.bestImageIndex ?? 0,
     colorVariants: stored.colorVariants ?? [],
+    // Already written onto the image rows by the run that produced them.
+    imageAltsHe: [],
     // Nothing was spent getting this back out of the database.
     usage: { tokens: 0, durationMs: 0 },
   };

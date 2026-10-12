@@ -584,6 +584,15 @@ export interface ResearchResult {
    */
   colorVariants: ColorVariant[];
   /**
+   * A short Hebrew alt text for each supplier photo, in the order they were sent.
+   *
+   * Asked here because this call already looks at every photo one by one; a
+   * separate look per photo would cost a call each for one line of text. Always
+   * exactly one entry per photo - an entry the model left out comes back empty,
+   * and the caller falls back to the product name for it.
+   */
+  imageAltsHe: string[];
+  /**
    * What this call cost. Research runs web search over every supplier photo, so
    * it is not a rounding error against the image calls - and it produces no
    * image row, so it would be invisible if the totals were summed from images.
@@ -739,6 +748,13 @@ const RESEARCH_PROMPT = [
   "  product in more than one colour: do not infer variants from a spec sheet, from",
   "  text on the packaging, or from what you know the model is generally sold in, and",
   "  never list the colours of packaging, accessories or the background.",
+  "- imageAltsHe: one Hebrew alt text per supplied photograph, in the same order -",
+  "  exactly as many entries as there are photographs. Each says what THAT photo",
+  "  shows, for a shopper who cannot see it: the product (by its Hebrew name, short",
+  "  form) and what is particular to this shot - the angle, the part in close-up,",
+  "  the colour, the packaging, the accessory, the product in use. 5 to 12 words,",
+  "  plain listing Hebrew, brand names and model codes left in Latin script. No",
+  "  'תמונה של' or 'צילום של', no marketing claims, nothing you cannot see in it.",
   "- sourceUrls: the pages you actually used.",
 ].join("\n");
 
@@ -826,6 +842,13 @@ const RESEARCH_SCHEMA = {
         additionalProperties: false,
       },
     },
+    imageAltsHe: {
+      type: "array",
+      description:
+        "One short Hebrew alt text per supplied photograph, in the order supplied, " +
+        "saying what that particular photo shows",
+      items: { type: "string" },
+    },
   },
   required: [
     "productNameEn",
@@ -843,6 +866,7 @@ const RESEARCH_SCHEMA = {
     "headlineHe",
     "bestImageIndex",
     "colorVariants",
+    "imageAltsHe",
   ],
   additionalProperties: false,
 };
@@ -999,6 +1023,12 @@ export async function researchProduct(opts: {
     headlineHe: (parsed.headlineHe || "").trim(),
     bestImageIndex,
     colorVariants: readColorVariants(parsed.colorVariants, opts.imageUrls.length),
+    // Lined up with the photos however many the model returned: padded with empty
+    // entries or cut to length, so index N is always photo N.
+    imageAltsHe: Array.from({ length: opts.imageUrls.length }, (_, i) => {
+      const alt = Array.isArray(parsed.imageAltsHe) ? parsed.imageAltsHe[i] : "";
+      return typeof alt === "string" ? alt.trim() : "";
+    }),
     usage: { durationMs: Date.now() - startedAt, tokens: readUsage(body) },
   };
 }

@@ -96,7 +96,12 @@ export async function runEnhance(
           // A clean shot of the item itself, which is what a listing's main image is.
           tags: ["main product"],
           derivedFromId: image.id,
-          altHe: naming.titleHe || null,
+          // The alt research wrote for the photo this was made from, read from the
+          // reloaded product so it is the one written after research landed.
+          altHe:
+            naming.images.find((img) => img.id === image.id)?.altHe ||
+            naming.titleHe ||
+            null,
           width: result.width,
           height: result.height,
           promptUsed: prompt,
