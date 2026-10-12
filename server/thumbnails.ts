@@ -29,10 +29,15 @@ const thumbDir = (productId: number) =>
 
 /**
  * The cache file for one image. Keyed by the source filename alone, with no
- * content hash or mtime, because a name on disk is immutable here: every writer
- * goes through reserveFilename (which never overwrites), and "Improve Image"
- * writes a new file and deletes the old one rather than replacing bytes in
- * place. That is also what makes the immutable Cache-Control header below safe.
+ * content hash or mtime: no writer ever replaces bytes under an existing name -
+ * every one goes through reserveFilename, and "Improve Image" writes a new file
+ * and deletes the old one rather than overwriting.
+ *
+ * A name is only free to be handed out again once its file is deleted, and the
+ * two places that delete one (the delete-image route, and removeImageFile when a
+ * pipeline step fails) both call removeThumbnail, so this cache never outlives
+ * its source. What the *browser* caches is kept honest separately, by the `?v=`
+ * carried on every image URL - see imageUrl in db/products.ts.
  */
 const thumbPath = (productId: number, filename: string) =>
   path.join(thumbDir(productId), `${filename}.webp`);

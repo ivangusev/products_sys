@@ -184,8 +184,10 @@ async function startServer() {
       const thumb = await getThumbnail(id, filename);
       if (!thumb) return res.status(404).end();
 
-      // Safe to cache hard: a filename under uploads/ always refers to the same
-      // bytes - nothing ever overwrites a file in place.
+      // Safe to cache hard because the URL carries the image row's id as `?v=`:
+      // nothing overwrites a file in place, and a deleted filename that gets
+      // handed out again arrives here under a new id, so the year-long immutable
+      // cache is never asked to serve two different pictures at one URL.
       res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
       res.type("image/webp").sendFile(thumb);
     } catch (err: any) {

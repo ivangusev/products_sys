@@ -85,10 +85,26 @@ const parseTags = (value: unknown): ImageTag[] => {
 };
 
 /** The two public URLs for a stored file. Derived, never stored. */
-const imageUrl = (productId: number, filename: string) =>
-  `/uploads/${productId}/${encodeURIComponent(filename)}`;
-const imageThumbUrl = (productId: number, filename: string) =>
-  `/thumbs/${productId}/${encodeURIComponent(filename)}`;
+/**
+ * The `?v=` on both URLs is the image row's own id, and it is what makes deleting
+ * an image and generating a new one show the new picture.
+ *
+ * Filenames are handed out by reserveFilename, which only avoids names that exist
+ * on disk right now - so deleting "<product> banner.jpg" frees that name, and the
+ * next generated banner is written under it again. The bytes are new, the path is
+ * identical, and both the browser and the thumbnail route (which serves
+ * `immutable` for a year, on the promise that a path never changes meaning) go on
+ * showing the deleted image. The gallery looked stale because it genuinely was.
+ *
+ * Row ids are auto-increment and never reused, so a new row is a new URL even when
+ * it lands on an old filename - which fixes the staleness without weakening the
+ * caching, and without putting a hash or a counter into filenames that WooCommerce
+ * shows to shoppers.
+ */
+const imageUrl = (productId: number, filename: string, version: number) =>
+  `/uploads/${productId}/${encodeURIComponent(filename)}?v=${version}`;
+const imageThumbUrl = (productId: number, filename: string, version: number) =>
+  `/thumbs/${productId}/${encodeURIComponent(filename)}?v=${version}`;
 
 /** Videos are the one source that is not an image file. Asked in one place. */
 const isVideoSource = (source: ImageSource) => source === "raw_video";
@@ -102,19 +118,23 @@ const isVideoSource = (source: ImageSource) => source === "raw_video";
  * to `url`, which would put a video file in an <img>.
  */
 const rowThumbUrl = (row: ImageRow): string => {
-  if (!isVideoSource(row.source)) return imageThumbUrl(row.product_id, row.filename);
-  return row.poster_filename ? imageThumbUrl(row.product_id, row.poster_filename) : "";
+  if (!isVideoSource(row.source)) {
+    return imageThumbUrl(row.product_id, row.filename, row.id);
+  }
+  return row.poster_filename
+    ? imageThumbUrl(row.product_id, row.poster_filename, row.id)
+    : "";
 };
 
 const mapImage = (row: ImageRow): ProductImage => ({
   id: row.id,
   productId: row.product_id,
   filename: row.filename,
-  url: imageUrl(row.product_id, row.filename),
+  url: imageUrl(row.product_id, row.filename, row.id),
   thumbUrl: rowThumbUrl(row),
   isVideo: isVideoSource(row.source),
   posterUrl: row.poster_filename
-    ? imageUrl(row.product_id, row.poster_filename)
+    ? imageUrl(row.product_id, row.poster_filename, row.id)
     : null,
   source: row.source,
   kind: normalizeKind(row.kind),
@@ -241,8 +261,9 @@ const mapSummary = (row: any, counts: Counts, job: Job | null): ProductSummary =
       ? null
       : {
           id: row.cov_id,
-          url: imageUrl(row.id, row.cov_filename),
+          url: imageUrl(row.id, row.cov_filename, row.cov_id),
           thumbUrl: rowThumbUrl({
+            id: row.cov_id,
             product_id: row.id,
             filename: row.cov_filename,
             poster_filename: row.cov_poster,
