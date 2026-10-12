@@ -1078,6 +1078,37 @@ const KIND_MAY_SHOW_PEOPLE: Record<ImageKind, boolean> = {
   installation: false,
 };
 
+/**
+ * The house lettering - one typeface, one weight hierarchy, three colours - that
+ * the enhancement stage re-letters a supplier photo's captions in.
+ *
+ * Written because the two halves of a gallery used to disagree. A generated
+ * banner was always lettered to the store's own brief, while an enhanced supplier
+ * photo was told to keep every caption "in the same style and colour as the
+ * original" - so one listing carried the store's typography on the images it made
+ * and a Chinese supplier's designer choices on the images it improved, side by
+ * side, which is exactly how a shopper sees them.
+ *
+ * It restates BANNER_STYLE's typography and palette rather than being shared with
+ * it, deliberately: BANNER_STYLE is a settled brief whose output is known, and
+ * rewording it to fit both callers would have changed the banners too. The two
+ * must be kept in step by hand - a change to the typeface or the palette below
+ * belongs there as well.
+ */
+const HOUSE_LETTERING = [
+  "- Typography: ONE typeface throughout - a clean, heavy, modern geometric Hebrew",
+  "  sans-serif. Do not mix typefaces, do not use script, serif, handwritten or",
+  "  decorative lettering, and do not outline, emboss or add shadow to the letters.",
+  "- WEIGHT AND HIERARCHY: the headline is bold and clearly larger than every other",
+  "  word around it. The subtitle under it is BOLD as well - the same heavy weight,",
+  "  smaller in size only. Nothing is set in a light or thin weight anywhere.",
+  "- COLOUR PALETTE - ONLY these three colours, for all text and for every graphic",
+  "  element around it, alongside the product's own real colours:",
+  "    black (#111111), white (#FFFFFF), burgundy red (#8A1538).",
+  "  No other colour appears in any text, box, line, arrow, number or underline - no",
+  "  blue, no green, no orange, no gold, no pastel.",
+];
+
 // ---------------------------------------------------------------------------
 // Stage 4 - enhancement
 // ---------------------------------------------------------------------------
@@ -1098,6 +1129,26 @@ const ENHANCE_PROMPT = [
   "recompose the product. The framing and the setting stay the same. The only things",
   "you may change are who any person in it is, and the overlaid captions - both",
   "covered below.",
+  "",
+  "ADD NOTHING. You are translating an existing picture, not designing one. Do not",
+  "add a single word, letter, icon, symbol, badge, arrow, line, box, panel, band or",
+  "graphic that is not already in the photograph. The finished image contains exactly",
+  "the same elements as the one you were given, in exactly the same places - no more.",
+  "",
+  "EMPTY SPACE STAYS EMPTY. This is where this instruction is most often broken.",
+  "Supplier photographs frequently carry blank strips, coloured bands, borders,",
+  "margins or panels with nothing in them, above or below the picture. They are not",
+  "unfinished work and they are not yours to fill. A blank band stays a blank band,",
+  "the same colour, the same height, with nothing written or drawn in it. Do not add",
+  "a headline to it, do not add a row of feature icons with labels, do not add a",
+  "strapline, a caption, a divider or a decorative mark. If a region of the image you",
+  "were given holds no text, the same region holds no text when you are done.",
+  "",
+  "Text that is cut off at the edge of the image, or that clearly belongs to a",
+  "screenshot of a web page - a navigation bar, a row of menu links, breadcrumbs, a",
+  "button, a tab - is left exactly as photographed. Do not translate it, do not",
+  "complete it, do not tidy it, and above all do not replace it with a headline of",
+  "your own.",
   "",
   "Do NOT change the product. Preserve exactly: its shape and proportions, every logo",
   "and brand mark, the number and position of every button, port, vent and connector,",
@@ -1167,24 +1218,61 @@ const ENHANCE_PROMPT = [
   "product is a defect.",
   "",
   "Within the overlay text you do translate:",
-  "- Keep each piece in the same place, at the same size, in the same style and colour",
-  "  as the original. You are translating it, not redesigning the image.",
+  "- Keep each piece where it is and at the size it is, filling the same space in the",
+  "  layout. You are re-lettering it, not moving it and not redesigning the image.",
   "- Hebrew reads right to left; lay each translated line out accordingly.",
+  "",
+  "- SET IT IN THE STORE'S HOUSE LETTERING, not the supplier designer's. The typeface",
+  "  and the colours below are the same ones the store's own banners use, and this",
+  "  photograph sits in the same gallery as those:",
+  ...HOUSE_LETTERING,
+  "- These lettering rules apply ONLY to the overlay captions you translate. Product",
+  "  text is not restyled any more than it is retranslated - its own lettering,",
+  "  colours and layout stay exactly as photographed.",
+  "- WHICH COLOUR EACH CAPTION TAKES IS DECIDED BY ITS FONT SIZE, not by the colour",
+  "  it happens to be in the photograph you were given. Sort the overlay captions by",
+  "  how large they are set and colour them by that:",
+  "    * The caption set in the LARGEST FONT SIZE is the HEADLINE. It is BLACK",
+  "      (#111111) - always, whatever colour it is in the original.",
+  "    * The caption set in the NEXT SMALLER FONT SIZE, placed below it, is the",
+  "      SUBTITLE. It is BURGUNDY RED (#8A1538) - always, whatever colour it is in",
+  "      the original.",
+  "    * Everything smaller than those - feature labels, annotations, footnotes - is",
+  "      BLACK.",
+  "  The original colours carry no weight here: a headline that was red becomes",
+  "  black, a subtitle that was grey or black becomes burgundy. The largest caption",
+  "  is never burgundy, and the two are never the same colour as each other.",
+  "- The one exception is legibility: a caption sitting over a genuinely dark part of",
+  "  the photograph is set in WHITE instead, since black on dark cannot be read. Only",
+  "  when the background truly demands it - a caption on a light background always",
+  "  follows the size rule above.",
+  "- Font sizes themselves do not change. Keep every caption at the size the original",
+  "  layout set it, so the largest stays the largest; the house style decides how the",
+  "  words are lettered and coloured, never how much room they take.",
+  "",
   ...UNIT_RULE.split("\n"),
   "- Do NOT translate or transliterate brand names, logos, model codes or",
   "  certification marks (CE, UL, RoHS) - those stay exactly as they are.",
-  "- Do not add text anywhere the original had none, and do not remove text that",
-  "  carries meaning. If a piece of overlay text is too small or blurred to read",
-  "  reliably, leave it exactly as it is rather than guessing at it.",
-  "- Overlay text already written in Hebrew is already done: leave it as it is.",
+  "- Translate what is there and nothing else. No caption gains a word, and no empty",
+  "  space gains a caption - see ADD NOTHING above, which overrides any sense that",
+  "  the layout would look better with more copy in it.",
+  "- Do not remove text that carries meaning. If a piece of overlay text is too small",
+  "  or blurred to read reliably, leave it exactly as it is rather than guessing.",
+  "- Overlay text already written in Hebrew needs no translation: keep its wording",
+  "  exactly as it is, and re-letter it in the house style above like the rest.",
   "",
   "If the photograph has no overlay text at all - and most supplier photographs of a",
   "bare product have none - change no text whatsoever. Every word in the picture then",
-  "belongs to the product, and the job is the quality pass and the recast alone.",
+  "belongs to the product, and the job is the quality pass and the recast alone. That",
+  "is a complete and correct result: an image that comes back with no text in it, and",
+  "any blank bands still blank, is exactly right. Adding Hebrew copy to fill it is a",
+  "defect, not initiative.",
   "",
   "The result must look like the same photograph, taken with a better camera, shot",
-  "with a local model, with any added-on captions now in Hebrew - and with every word",
-  "that lives on the product itself completely unchanged.",
+  "with a local model, with any captions the original already carried now in Hebrew",
+  "and lettered in the store's own typeface and colours - with every word that lives",
+  "on the product itself completely unchanged, and with nothing in the picture that",
+  "was not in the one you were given.",
 ].join("\n");
 
 /**
@@ -1207,6 +1295,17 @@ const ENHANCE_PROMPT = [
  * marketing copy and should speak Hebrew, but wording moulded or printed onto the
  * product is a description of the object the customer actually receives, and
  * translating that would misrepresent it.
+ *
+ * The ADD NOTHING rule at the top is there for the mirror-image failure. A supplier
+ * photograph is very often a crop of a listing page: a cropped nav bar along the
+ * top, blank cream or pink bands above and below the picture. Told to write Hebrew
+ * over a photograph and handed an empty band, the model read the band as unfinished
+ * layout and finished it - a headline across the top strip where the nav bar had
+ * been, a row of feature icons with invented Hebrew labels along the bottom. None
+ * of that wording came from the supplier, so it is copy nobody wrote making claims
+ * nobody checked, on the one image that is otherwise a faithful photo of the goods.
+ * Hence the rule stated before the text brief rather than as a bullet inside it,
+ * and hence the explicit "a blank band stays a blank band".
  *
  * That split gets a disproportionate amount of the prompt because the model kept
  * getting it wrong in one specific way: a sewn-on label or printed patch sits flat
@@ -1358,7 +1457,9 @@ const BANNER_STYLE = [
   "LAYOUT AND STYLE - follow these exactly, they are a house style:",
   "- Composition: a bold Hebrew headline across the TOP of the image, the product",
   "  large and centred below it, generous empty space around everything. Optionally",
-  "  one short subtitle line directly under the headline.",
+  "  one short subtitle directly under the headline - and if there is one it occupies",
+  "  exactly ONE line, never wrapping onto a second. Keep it short enough to fit on",
+  "  that line at its size; shorten the wording rather than letting it wrap.",
   "- Background: a single flat, very light neutral colour (white or a barely-tinted",
   "  off-white). No gradients, no patterns, no scenery, no props that were not asked",
   "  for, no drop shadows behind the text.",
@@ -1366,13 +1467,32 @@ const BANNER_STYLE = [
   "  geometric Hebrew sans-serif. The headline is bold and much larger than anything",
   "  else. Do not mix typefaces, do not use script, serif, handwritten or decorative",
   "  lettering, and do not outline, emboss or add shadow to the letters.",
+  "- WEIGHT: the headline AND the subtitle are BOTH BOLD - the same heavy weight as",
+  "  each other. The subtitle differs from the headline in size and colour only,",
+  "  never in weight. Do not set the subtitle in a regular, book, light or thin",
+  "  weight: a thin subtitle under a heavy headline is wrong, however elegant it",
+  "  looks. Callout labels are bold too. Nothing in the image is set in a light",
+  "  weight.",
   "- COLOUR PALETTE - the image may use ONLY these three colours for all text and",
   "  graphic elements, plus the product's own real colours:",
   "    black (#111111), white (#FFFFFF), burgundy red (#8A1538).",
-  "  Headline in black. A subtitle, if present, in burgundy red. Callout labels are",
-  "  black text in a white box with a thin black outline. No other colour appears in",
-  "  any text, box, line, arrow, number or underline - no blue, no green, no orange,",
-  "  no gold, no pastel.",
+  "  Which line takes which colour is decided by FONT SIZE alone. Compare the text",
+  "  you are about to letter, measure which is set larger, and colour them by that -",
+  "  not by what the words say, and not by the colour of any text in the reference",
+  "  photograph:",
+  "    * The text set in the LARGEST FONT SIZE in the image is the HEADLINE. It is",
+  "      BLACK (#111111). Always black, whatever colour that text is in the",
+  "      reference photograph.",
+  "    * The text set in the NEXT SMALLER FONT SIZE, placed below it, is the",
+  "      SUBTITLE. It is BURGUNDY RED (#8A1538). Always burgundy, whatever colour",
+  "      that text is in the reference photograph.",
+  "  The two are never both the same colour, and they are never the other way round:",
+  "  burgundy never appears at the largest font size, and the largest font size is",
+  "  never anything but black. If the image carries only one line of text, that line",
+  "  is the headline and it is black.",
+  "  Callout labels are black text in a white box with a thin black outline. No other",
+  "  colour appears in any text, box, line, arrow, number or underline - no blue, no",
+  "  green, no orange, no gold, no pastel.",
   "- Callouts: thin rectangular outline, square corners, sitting near the part they",
   "  refer to, connected by a short straight thin line if needed. Never covering the",
   "  product.",
