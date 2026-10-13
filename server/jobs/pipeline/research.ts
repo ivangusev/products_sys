@@ -62,6 +62,12 @@ export async function runResearch(
     keyFeatures: research.keyFeatures,
     keyFeaturesHe: research.keyFeaturesHe,
     headlineHe: research.headlineHe,
+    // The listing copy WordPress would otherwise write itself. Replaces any hand
+    // edits: a new research run is the current word on the product.
+    shortDescriptionHe: research.shortDescriptionHe,
+    longDescriptionHe: research.longDescriptionHe,
+    tagsHe: research.tagsHe,
+    sizeOptions: research.sizeOptions,
   });
 
   // Written before research is reported ready, so an enhanced photo saved after
@@ -133,6 +139,10 @@ export async function runResearchIfMissing(
     colorVariants: stored.colorVariants ?? [],
     // Already written onto the image rows by the run that produced them.
     imageAltsHe: [],
+    shortDescriptionHe: stored.shortDescriptionHe ?? "",
+    longDescriptionHe: stored.longDescriptionHe ?? "",
+    tagsHe: stored.tagsHe ?? [],
+    sizeOptions: stored.sizeOptions ?? [],
     // Nothing was spent getting this back out of the database.
     usage: { tokens: 0, durationMs: 0 },
   };

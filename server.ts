@@ -20,6 +20,7 @@ import {
   addImprovedImage,
   addProductTokens,
   setProductDeal,
+  setProductListing,
 } from "./db/products.js";
 import {
   getPublicSettings,
@@ -446,6 +447,47 @@ async function startServer() {
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ success: false, error: "Invalid product id" });
 
+    // The listing copy edited in Product Specs & Colors. Any of the three may come
+    // on its own; the deal toggle is handled below and never arrives with them.
+    const { shortDescriptionHe, tagsHe, sizeOptions } = req.body ?? {};
+    const isStringList = (v: unknown) =>
+      Array.isArray(v) && v.every((item) => typeof item === "string");
+    if (
+      shortDescriptionHe !== undefined ||
+      tagsHe !== undefined ||
+      sizeOptions !== undefined
+    ) {
+      if (
+        (shortDescriptionHe !== undefined && typeof shortDescriptionHe !== "string") ||
+        (tagsHe !== undefined && !isStringList(tagsHe)) ||
+        (sizeOptions !== undefined && !isStringList(sizeOptions))
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: "shortDescriptionHe must be text; tagsHe and sizeOptions lists of text.",
+        });
+      }
+      try {
+        if (await getActiveJobForProduct(id)) {
+          return res.status(409).json({
+            success: false,
+            error: "A job is running for this product. Wait for it before editing.",
+          });
+        }
+        const saved = await setProductListing(id, { shortDescriptionHe, tagsHe, sizeOptions });
+        if (!saved) {
+          return res.status(404).json({
+            success: false,
+            error: "Product not found, or not researched yet.",
+          });
+        }
+        return res.json({ success: true, product: await getProduct(id) });
+      } catch (err: any) {
+        console.error("Failed to update product listing:", err);
+        return res.status(500).json({ success: false, error: "Failed to update product" });
+      }
+    }
+
     if (typeof req.body.dealOnePlusOne !== "boolean") {
       return res.status(400).json({
         success: false,
@@ -585,6 +627,17 @@ async function startServer() {
         return res.status(400).json({
           success: false,
           error: "Star at least one image into the final set before delivering.",
+        });
+      }
+      // Same footing: researched before descriptions existed, which a research
+      // run fixes. The job checks again, but this avoids a failed delivery row.
+      if (
+        !product.research?.longDescriptionHe?.trim() ||
+        !product.research.shortDescriptionHe?.trim()
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: "This product has no descriptions yet. Run research again before delivering it.",
         });
       }
 

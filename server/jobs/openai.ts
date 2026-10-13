@@ -593,6 +593,16 @@ export interface ResearchResult {
    */
   imageAltsHe: string[];
   /**
+   * The store listing copy, in Hebrew, written here so WordPress does not pay for
+   * a second model call to write it again. Sent as `generated_content`.
+   */
+  shortDescriptionHe: string;
+  /** HTML, in the section order the store expects - see the prompt. */
+  longDescriptionHe: string;
+  tagsHe: string[];
+  /** The sizes a shopper chooses between, written as shown. Empty for one size. */
+  sizeOptions: string[];
+  /**
    * What this call cost. Research runs web search over every supplier photo, so
    * it is not a rounding error against the image calls - and it produces no
    * image row, so it would be invisible if the totals were summed from images.
@@ -755,6 +765,26 @@ const RESEARCH_PROMPT = [
   "  the colour, the packaging, the accessory, the product in use. 5 to 12 words,",
   "  plain listing Hebrew, brand names and model codes left in Latin script. No",
   "  'תמונה של' or 'צילום של', no marketing claims, nothing you cannot see in it.",
+  "- shortDescriptionHe: the store listing's short description, in Hebrew - one or",
+  "  two sentences saying what the product is and its main appeal.",
+  "- longDescriptionHe: the store listing's full description, in Hebrew, as HTML,",
+  "  in exactly this order:",
+  "    1. <p> an opening paragraph that hooks the shopper;",
+  "    2. <p> a design paragraph - its look, colours and materials;",
+  "    3. <p><strong>מאפיינים עיקריים</strong></p> followed by a <ul> of 3 to 6",
+  "       <li>, each pairing one feature with the benefit it gives;",
+  "    4. only if the dimensions are visible in the photographs or stated in a",
+  "       listing you matched: <p><strong>מידות</strong></p> and the dimensions;",
+  "    5. <p> a closing paragraph on where it is used and who it suits.",
+  "  Every heading or label goes in <strong>. Describe only what the photographs",
+  "  show or a matched listing states - never invent a specification, and never",
+  "  mention that some information is missing. Never write a colour-chart number",
+  "  ('#1', 'צבע 2') anywhere in this text.",
+  "- tagsHe: 5 to 8 short Hebrew tags of 1 to 3 words each - the product type, the",
+  "  room or use, the style, the material. No colour tags and no sentences.",
+  "- sizeOptions: only when the product is offered in two or more sizes a shopper",
+  "  chooses between - each size written exactly as the supplier shows it, e.g.",
+  "  ['S', 'M', 'L'] or ['120x200 ס\"מ', '150x200 ס\"מ']. Otherwise an empty array.",
   "- sourceUrls: the pages you actually used.",
 ].join("\n");
 
@@ -849,6 +879,24 @@ const RESEARCH_SCHEMA = {
         "saying what that particular photo shows",
       items: { type: "string" },
     },
+    shortDescriptionHe: {
+      type: "string",
+      description: "Hebrew short description: what it is and its main appeal",
+    },
+    longDescriptionHe: {
+      type: "string",
+      description: "Hebrew HTML description in the section order the prompt sets",
+    },
+    tagsHe: {
+      type: "array",
+      description: "5-8 short Hebrew tags, no colours",
+      items: { type: "string" },
+    },
+    sizeOptions: {
+      type: "array",
+      description: "Sizes a shopper chooses between, as shown; empty for one size",
+      items: { type: "string" },
+    },
   },
   required: [
     "productNameEn",
@@ -867,6 +915,10 @@ const RESEARCH_SCHEMA = {
     "bestImageIndex",
     "colorVariants",
     "imageAltsHe",
+    "shortDescriptionHe",
+    "longDescriptionHe",
+    "tagsHe",
+    "sizeOptions",
   ],
   additionalProperties: false,
 };
@@ -929,11 +981,15 @@ function readColorVariants(raw: unknown, imageCount: number): ColorVariant[] {
 const MAX_BANNER_FEATURES = 3;
 
 function readFeatureList(raw: unknown): string[] {
+  return readStringList(raw).slice(0, MAX_BANNER_FEATURES);
+}
+
+/** Non-empty trimmed strings, in the order given. */
+function readStringList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .map((entry) => (typeof entry === "string" ? entry.trim() : ""))
-    .filter(Boolean)
-    .slice(0, MAX_BANNER_FEATURES);
+    .filter(Boolean);
 }
 
 /**
@@ -1029,6 +1085,10 @@ export async function researchProduct(opts: {
       const alt = Array.isArray(parsed.imageAltsHe) ? parsed.imageAltsHe[i] : "";
       return typeof alt === "string" ? alt.trim() : "";
     }),
+    shortDescriptionHe: (parsed.shortDescriptionHe || "").trim(),
+    longDescriptionHe: (parsed.longDescriptionHe || "").trim(),
+    tagsHe: [...new Set(readStringList(parsed.tagsHe))].slice(0, 8),
+    sizeOptions: [...new Set(readStringList(parsed.sizeOptions))],
     usage: { durationMs: Date.now() - startedAt, tokens: readUsage(body) },
   };
 }

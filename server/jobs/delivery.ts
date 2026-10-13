@@ -108,11 +108,29 @@ export function deliveryFileUrl(
 // Payload
 // ---------------------------------------------------------------------------
 
+/**
+ * The listing copy research already wrote. Its presence tells the store not to
+ * run its own model over the product and to pick only the categories.
+ */
+export interface GeneratedContent {
+  name: string;
+  short_description: string;
+  long_description: string;
+  tags: string[];
+  /** "1".."N" when the numbered Colors image is delivered; matched to the store's
+   *  numbered colours. */
+  color_options: string[];
+  size_options: string[];
+  /** One per entry of `images`, in the same order. */
+  image_alts: string[];
+}
+
 export interface DeliveryPayload {
   external_id: string;
   name: string;
   images: string[];
   acf?: Record<string, string>;
+  generated_content: GeneratedContent;
 }
 
 /**
@@ -169,7 +187,35 @@ export function buildPayload(
     );
   }
 
+  // Products researched before the listing copy was written have none to send,
+  // and the store would otherwise write its own - refused so it is re-researched.
+  const research = product.research;
+  if (!research?.longDescriptionHe?.trim() || !research.shortDescriptionHe?.trim()) {
+    throw new DeliveryError(
+      "This product has no descriptions yet. Run research again before delivering it.",
+      "no_listing_copy"
+    );
+  }
+
   const images = ordered.map((img) => deliveryFileUrl(product.id, img.filename, "image"));
+
+  // The colour numbers are the cells of our Colors image, so they are only sent
+  // when that image goes with the product - otherwise nothing shows the shopper
+  // which number is which colour.
+  const sendsColorGrid = ordered.some((img) => img.kind === "color");
+  const colorCount = research.colorVariants?.length ?? 0;
+
+  const generated_content: GeneratedContent = {
+    name,
+    short_description: research.shortDescriptionHe,
+    long_description: research.longDescriptionHe,
+    tags: research.tagsHe ?? [],
+    color_options: sendsColorGrid
+      ? Array.from({ length: colorCount }, (_, i) => String(i + 1))
+      : [],
+    size_options: research.sizeOptions ?? [],
+    image_alts: ordered.map((img) => img.altHe?.trim() || name),
+  };
 
   const acf: Record<string, string> = {};
 
@@ -188,6 +234,7 @@ export function buildPayload(
     external_id: externalIdFor(product.id),
     name,
     images,
+    generated_content,
   };
   // Omitted rather than sent empty: the field is optional, and an empty object
   // is a request for the store to do ACF work it has nothing to write.

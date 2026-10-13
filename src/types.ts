@@ -464,6 +464,23 @@ export interface ProductResearch {
   /** Index into the supplier photos of the clearest one, used as the reference a
    *  generated image is drawn from. Absent on older rows. */
   bestImageIndex?: number;
+  /** The store listing copy, in Hebrew, sent to WordPress as `generated_content`.
+   *  Absent on rows researched before it was written - delivery refuses those.
+   *  Short description, tags and sizes can be edited in Product Specs & Colors;
+   *  a new research run overwrites the edits. */
+  shortDescriptionHe?: string;
+  /** HTML. */
+  longDescriptionHe?: string;
+  tagsHe?: string[];
+  /** Sizes a shopper chooses between. Empty for a product sold in one size. */
+  sizeOptions?: string[];
+}
+
+/** The listing fields a person may edit by hand. */
+export interface ListingEdits {
+  shortDescriptionHe?: string;
+  tagsHe?: string[];
+  sizeOptions?: string[];
 }
 
 export interface Product {

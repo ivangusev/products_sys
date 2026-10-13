@@ -8,6 +8,7 @@ import {
   ProductImage,
   ProductDelivery,
   ProductResearch,
+  ListingEdits,
   PipelineWarnings,
   WARNABLE_STEPS,
   WarnableStep,
@@ -454,6 +455,36 @@ export async function setProductNames(
     [titleEn.slice(0, 255), name.slice(0, 255), JSON.stringify(research), id]
   );
 }
+
+/**
+ * Saves hand edits to the listing copy into the research payload, where research
+ * wrote it. Returns false when there is no such product, or no research to edit.
+ */
+export async function setProductListing(id: number, edits: ListingEdits): Promise<boolean> {
+  const [rows] = await pool.query<any[]>(
+    "SELECT research_json FROM products WHERE id = ?",
+    [id]
+  );
+  const research = rows.length > 0 ? parseResearch(rows[0].research_json) : null;
+  if (!research) return false;
+
+  const updated: ProductResearch = { ...research };
+  if (edits.shortDescriptionHe !== undefined) {
+    updated.shortDescriptionHe = edits.shortDescriptionHe.trim();
+  }
+  if (edits.tagsHe !== undefined) updated.tagsHe = cleanList(edits.tagsHe);
+  if (edits.sizeOptions !== undefined) updated.sizeOptions = cleanList(edits.sizeOptions);
+
+  await pool.query(
+    `UPDATE products SET research_json = ?, updated_at = CURRENT_TIMESTAMP(3) WHERE id = ?`,
+    [JSON.stringify(updated), id]
+  );
+  return true;
+}
+
+const cleanList = (items: string[]): string[] => [
+  ...new Set(items.map((item) => String(item).trim()).filter(Boolean)),
+];
 
 const isDealProduct = async (id: number): Promise<boolean> => {
   const [rows] = await pool.query<any[]>(

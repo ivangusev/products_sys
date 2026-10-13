@@ -13,10 +13,6 @@ import {
   Send, 
   Code, 
   FileText, 
-  Tag, 
-  Palette, 
-  Ruler, 
-  DollarSign, 
   Loader2, 
   Check, 
   Play,
@@ -66,6 +62,7 @@ import {
 } from '../lib/delivery';
 import { ImageImproveModal } from './ImageImproveModal';
 import { ImageLightbox } from './ImageLightbox';
+import { ListingSpecsTab } from './ListingSpecsTab';
 
 interface ProductWorkspaceProps {
   product: Product | null;
@@ -142,11 +139,6 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
   // Click-to-enlarge lightbox for the image grid.
   const [lightboxTarget, setLightboxTarget] = useState<ProductImage | null>(null);
-
-  // DEFERRED: state for the colour/size editors on the (disabled) Specs tab.
-  const [newColorName, setNewColorName] = useState('');
-  const [newColorHex, setNewColorHex] = useState('#3b82f6');
-  const [newSizeInput, setNewSizeInput] = useState('');
 
   // The product's job. A product only ever has one active at a time.
   const job = product?.job ?? null;
@@ -352,14 +344,6 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
     }
   };
 
-  // DEFERRED: the remaining pipeline routes return 501, so these never run. They
-  // are kept as inert stubs so the surrounding layout still renders.
-  const noop = () => {};
-  const handleAddColor = noop;
-  const handleRemoveColor = (_id: string) => {};
-  const handleAddSize = noop;
-  const handleRemoveSize = (_sz: string) => {};
-  const handleDimensionChange = (_key: string, _value: number) => {};
   const onOpenImproveModal = (img: ProductImage) => setImproveTarget(img);
 
   // Sends the image + the user's own prompt to the LLM to edit it. Distinct
@@ -630,10 +614,6 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
 
   // DEFERRED: title is the only editable product field with a column behind it,
   // and even that is written by the LLM step rather than here, so this stays local.
-  const handleMetadataChange = (field: keyof Product, value: any) => {
-    onUpdateProduct({ ...product, [field]: value, updatedAt: new Date().toISOString() });
-  };
-
   // Helper Badge Color for Source.
   //
   // 'normalized' and 'gpt_enhanced' are deliberately distinguishable: both are
@@ -1225,13 +1205,15 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
             </button>
 
             <button
-              disabled
-              className="pb-2.5 border-b-2 border-transparent flex items-center gap-2 opacity-40 cursor-not-allowed text-slate-400"
-              title="Disabled for now"
+              onClick={() => setActiveTab('specs')}
+              className={`pb-2.5 border-b-2 flex items-center gap-2 transition-colors ${
+                activeTab === 'specs'
+                  ? 'border-indigo-600 text-indigo-700 font-bold'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
             >
               <Sliders className="w-4 h-4" />
               <span>Product Specs & Colors</span>
-              <span className="px-1.5 py-0.2 rounded bg-slate-200 text-slate-600 text-[9px] font-bold uppercase">Disabled</span>
             </button>
 
             <button
@@ -1641,247 +1623,13 @@ export const ProductWorkspace: React.FC<ProductWorkspaceProps> = ({
           </div>
         )}
 
-        {/* TAB 2: SPECS & METADATA */}
+        {/* TAB 2: PRODUCT SPECS & COLORS */}
         {activeTab === 'specs' && (
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-2xs space-y-6">
-            
-            <div className="border-b border-slate-200 pb-4 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  Product Attributes & E-Commerce Specifications
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Manage colors, dimensions, prices, and descriptions before WooCommerce delivery
-                </p>
-              </div>
-            </div>
-
-            {/* Title, Price, Category & SKU */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-700">
-                  E-Commerce Product Title
-                </label>
-                <input
-                  type="text"
-                  value={product.title}
-                  onChange={(e) => handleMetadataChange('title', e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-teal-500"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-700">
-                  Product SKU
-                </label>
-                <input
-                  type="text"
-                  value={product.sku}
-                  onChange={(e) => handleMetadataChange('sku', e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-teal-500"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-700">
-                  Regular Price ($)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={product.price}
-                  onChange={(e) => handleMetadataChange('price', parseFloat(e.target.value))}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-teal-500"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-700">
-                  Product Category
-                </label>
-                <input
-                  type="text"
-                  value={product.category}
-                  onChange={(e) => handleMetadataChange('category', e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-teal-500"
-                />
-              </div>
-
-            </div>
-
-            {/* Colors Swatches Manager */}
-            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-3">
-              <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-2">
-                <Palette className="w-4 h-4 text-teal-600" />
-                Color Variations & Swatches ({(product.colors ?? []).length})
-              </label>
-
-              {/* Swatch List */}
-              <div className="flex flex-wrap gap-2">
-                {(product.colors ?? []).map((c) => (
-                  <div
-                    key={c.id}
-                    className="flex items-center gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-xl shadow-2xs text-xs"
-                  >
-                    <span
-                      className="w-4 h-4 rounded-full border border-slate-300 shrink-0"
-                      style={{ backgroundColor: c.hex }}
-                    />
-                    <span className="font-medium text-slate-800">{c.name}</span>
-                    <button
-                      onClick={() => handleRemoveColor(c.id)}
-                      className="text-slate-400 hover:text-red-500 ml-1"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              {/* Add New Color */}
-              <div className="flex gap-2 items-center pt-2">
-                <input
-                  type="text"
-                  placeholder="Color Name (e.g. Sage Green)"
-                  value={newColorName}
-                  onChange={(e) => setNewColorName(e.target.value)}
-                  className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-900"
-                />
-                <input
-                  type="color"
-                  value={newColorHex}
-                  onChange={(e) => setNewColorHex(e.target.value)}
-                  className="w-8 h-8 rounded-lg cursor-pointer border border-slate-200"
-                />
-                <button
-                  onClick={handleAddColor}
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-xl hover:bg-slate-800"
-                >
-                  Add Color
-                </button>
-              </div>
-            </div>
-
-            {/* Sizes Manager */}
-            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-3">
-              <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-2">
-                <Ruler className="w-4 h-4 text-teal-600" />
-                Available Sizes ({(product.sizes ?? []).length})
-              </label>
-
-              <div className="flex flex-wrap gap-2">
-                {(product.sizes ?? []).map((sz) => (
-                  <span
-                    key={sz}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800"
-                  >
-                    {sz}
-                    <button
-                      onClick={() => handleRemoveSize(sz)}
-                      className="text-slate-400 hover:text-red-500"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-
-              <div className="flex gap-2 pt-1">
-                <input
-                  type="text"
-                  placeholder="Size (e.g. Standard, XL, 175cm)"
-                  value={newSizeInput}
-                  onChange={(e) => setNewSizeInput(e.target.value)}
-                  className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-900"
-                />
-                <button
-                  onClick={handleAddSize}
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-xl hover:bg-slate-800"
-                >
-                  Add Size
-                </button>
-              </div>
-            </div>
-
-            {/* Dimensions & Weight */}
-            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-3">
-              <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider">
-                Product Dimensions & Weight
-              </label>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">Length (cm)</label>
-                  <input
-                    type="number"
-                    value={product.dimensions?.lengthCm ?? 0}
-                    onChange={(e) => handleDimensionChange('lengthCm', parseFloat(e.target.value))}
-                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-900"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">Width (cm)</label>
-                  <input
-                    type="number"
-                    value={product.dimensions?.widthCm ?? 0}
-                    onChange={(e) => handleDimensionChange('widthCm', parseFloat(e.target.value))}
-                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-900"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">Height (cm)</label>
-                  <input
-                    type="number"
-                    value={product.dimensions?.heightCm ?? 0}
-                    onChange={(e) => handleDimensionChange('heightCm', parseFloat(e.target.value))}
-                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-900"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-slate-500 mb-1">Weight (kg)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={product.dimensions?.weightKg ?? 0}
-                    onChange={(e) => handleDimensionChange('weightKg', parseFloat(e.target.value))}
-                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-900"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Descriptions */}
-            <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Short Description
-                </label>
-                <textarea
-                  rows={2}
-                  value={product.shortDescription}
-                  onChange={(e) => handleMetadataChange('shortDescription', e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-teal-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Full Detailed Description
-                </label>
-                <textarea
-                  rows={4}
-                  value={product.description}
-                  onChange={(e) => handleMetadataChange('description', e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-teal-500"
-                />
-              </div>
-            </div>
-
-          </div>
+          <ListingSpecsTab
+            product={product}
+            isLocked={isJobRunning}
+            onApplyProduct={onApplyProduct}
+          />
         )}
 
         {/* TAB 3: WOOCOMMERCE DELIVERY & PAYLOAD */}
